@@ -1,8 +1,7 @@
 // language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
-// *O menu Settings é um PopupWindow quadrado (width fixa, cantos retos, sem sombra/elevation)
-//  com destaque azul #1A73E8 na linha selecionada. O tema troca o fundo e texto DO POPUP
-//  e dos botões/painel de controle, mas NÃO altera a cor individual dos 3 profiles (5:000).
-//  O Background Color muda apenas o fundo do container principal do cronômetro.*
+// *Toque simples: pausa/retoma o timer tocado. Dois toques em <300ms: zera e
+//  reinicia a contagem daquele timer. O drag do bloco só inicia quando o dedo
+//  desliza > 16px no container, então o clique chega no TextView filho.*
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -36,29 +35,48 @@ public class OverlayService extends Service {
     private LinearLayout container;
     private WindowManager.LayoutParams params;
 
-    private TextView profileTopLeft;   // azul   (5:000)
-    private TextView profileTopRight;  // roxo   (5:000)
-    private TextView profileMidRight;  // magenta(5:000)
-    private TextView mainTimer;        // branco (0:00:000)
+    private TextView profileTopLeft, profileTopRight, profileMidRight, mainTimer;
+    private Button btnSettings, btnStartAll, btnStopAll, btnResetAll;
 
-    private Button btnSettings, btnStartAll, btnResetAll;
-
-    private boolean globalRunning = false;
-    private long mainStartedAt = 0L;
-    private long mainAccumulated = 0L;
-
-    // Estado do menu Settings
-    private boolean isWhiteTheme = true; // true = fundo branco/texto preto, false = preto/branco
+    private boolean isWhiteTheme = true;
     private int hudBgColor = Color.BLACK;
     private PopupWindow activePopup;
     private static final int HIGHLIGHT_BLUE = Color.parseColor("#1A73E8");
 
+    // estado por timer
+    private static class TimerState {
+        TextView view;
+        boolean running = false;
+        long startedAt = 0L;
+        long accumulated = 0L;
+        long lastClickAt = 0L;
+        boolean countdown = false;
+        long countdownFrom = 0L;
+        String idleText;
+
+        long currentMs() {
+            if (!running) return accumulated;
+            long el = accumulated + (SystemClock.elapsedRealtime() - startedAt);
+            if (countdown) {
+                long left = countdownFrom - el;
+                return left < 0 ? 0 : left;
+            }
+            return el;
+        }
+    }
+
+    private TimerState tLeft, tTopRight, tMidRight, tMain;
+
+    // tamanho atual (escala dos textos)
+    private float sizeScale = 1.0f; // Tiny .7 / Small .85 / Default 1.0 / Large 1.25
+
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
-            if (!globalRunning) return;
-            long ms = mainAccumulated + (SystemClock.elapsedRealtime() - mainStartedAt);
-            mainTimer.setText(formatPrecise(ms));
+            updateTimerView(tLeft, true);
+            updateTimerView(tTopRight, true);
+            updateTimerView(tMidRight, true);
+            updateTimerView(tMain, false);
             container.postDelayed(this, 33);
         }
     };
@@ -69,6 +87,7 @@ public class OverlayService extends Service {
         startForeground(1, buildNotification());
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         buildHud();
+        container.post(ticker);
     }
 
     private Notification buildNotification() {
@@ -93,35 +112,21 @@ public class OverlayService extends Service {
         container.setBackgroundColor(hudBgColor);
         container.setPadding(16, 16, 16, 16);
 
-        // --- linha superior: profile esquerdo (azul) + coluna direita (roxo/magenta) ---
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        profileTopLeft = new TextView(this);
-        profileTopLeft.setText("5:000");
-        profileTopLeft.setTextColor(Color.parseColor("#1A5CFF"));
-        profileTopLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
-        profileTopLeft.setTypeface(Typeface.DEFAULT_BOLD);
+        profileTopLeft = makeTimerView("5:000", "#1A5CFF", 44f);
+        profileTopRight = makeTimerView("5:000", "#9B7BFF", 44f);
+        profileMidRight = makeTimerView("5:000", "#D91AFF", 44f);
+
+        tLeft = makeState(profileTopLeft, true, 5000L, "5:000");
+        tTopRight = makeState(profileTopRight, true, 5000L, "5:000");
+        tMidRight = makeState(profileMidRight, true, 5000L, "5:000");
 
         LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.setGravity(Gravity.END);
-
-        profileTopRight = new TextView(this);
-        profileTopRight.setText("5:000");
-        profileTopRight.setTextColor(Color.parseColor("#9B7BFF"));
-        profileTopRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
-        profileTopRight.setTypeface(Typeface.DEFAULT_BOLD);
-        profileTopRight.setGravity(Gravity.END);
-
-        profileMidRight = new TextView(this);
-        profileMidRight.setText("5:000");
-        profileMidRight.setTextColor(Color.parseColor("#D91AFF"));
-        profileMidRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f);
-        profileMidRight.setTypeface(Typeface.DEFAULT_BOLD);
-        profileMidRight.setGravity(Gravity.END);
-
         rightCol.addView(profileTopRight);
         rightCol.addView(profileMidRight);
 
@@ -129,44 +134,37 @@ public class OverlayService extends Service {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         leftLp.weight = 1f;
-
         topRow.addView(profileTopLeft, leftLp);
         topRow.addView(rightCol, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-
         container.addView(topRow);
 
-        // --- timer central branco ---
-        mainTimer = new TextView(this);
-        mainTimer.setText("0:00:000");
-        mainTimer.setTextColor(Color.WHITE);
-        mainTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 76f);
-        mainTimer.setTypeface(Typeface.DEFAULT_BOLD);
-        mainTimer.setGravity(Gravity.CENTER_HORIZONTAL);
+        mainTimer = makeTimerView("0:00:000", "#FFFFFF", 76f);
         mainTimer.setPadding(0, 8, 0, 8);
+        tMain = makeState(mainTimer, false, 0L, "0:00:000");
         container.addView(mainTimer);
 
-        // --- botões flat ---
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
 
         btnSettings = makeFlatButton("settings");
         btnStartAll = makeFlatButton("start all");
+        btnStopAll = makeFlatButton("stop all");
         btnResetAll = makeFlatButton("reset all");
 
         btnSettings.setOnClickListener(v -> showSettingsMenu(v));
         btnStartAll.setOnClickListener(v -> startAll());
+        btnStopAll.setOnClickListener(v -> stopAll());
         btnResetAll.setOnClickListener(v -> resetAll());
 
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-
         btnRow.addView(btnSettings, btnLp);
         btnRow.addView(btnStartAll, btnLp);
+        btnRow.addView(btnStopAll, btnLp);
         btnRow.addView(btnResetAll, btnLp);
-
         container.addView(btnRow);
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -184,30 +182,124 @@ public class OverlayService extends Service {
         params.x = 0;
         params.y = 120;
 
+        // drag só quando o dedo sai do clique (movimento > 16px)
         container.setOnTouchListener(new View.OnTouchListener() {
             private int ix, iy;
             private float tx, ty;
+            private boolean dragging;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        ix = params.x;
-                        iy = params.y;
-                        tx = e.getRawX();
-                        ty = e.getRawY();
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        params.x = ix + (int) (e.getRawX() - tx);
-                        params.y = iy + (int) (e.getRawY() - ty);
-                        wm.updateViewLayout(container, params);
-                        break;
+                        ix = params.x; iy = params.y;
+                        tx = e.getRawX(); ty = e.getRawY();
+                        dragging = false;
+                        return false; // deixa o clique seguir para TextView/Botão filho
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - tx;
+                        float dy = e.getRawY() - ty;
+                        if (!dragging && dx * dx + dy * dy > 16 * 16) dragging = true;
+                        if (dragging) {
+                            params.x = ix + (int) dx;
+                            params.y = iy + (int) dy;
+                            wm.updateViewLayout(container, params);
+                            return true;
+                        }
+                        return false;
+                    }
                 }
                 return false;
             }
         });
 
         wm.addView(container, params);
+    }
+
+    private TextView makeTimerView(String initial, String colorHex, float spSize) {
+        TextView tv = new TextView(this);
+        tv.setText(initial);
+        tv.setTextColor(Color.parseColor(colorHex));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize * sizeScale);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private TimerState makeState(TextView tv, boolean countdown, long fromMs, String idle) {
+        TimerState s = new TimerState();
+        s.view = tv;
+        s.countdown = countdown;
+        s.countdownFrom = fromMs;
+        s.idleText = idle;
+        s.view.setOnClickListener(v -> onTimerClick(s));
+        return s;
+    }
+
+    private void onTimerClick(TimerState s) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - s.lastClickAt < 300) {
+            // duplo clique -> zera e começa de novo
+            s.accumulated = 0L;
+            s.startedAt = now;
+            s.running = true;
+            s.lastClickAt = 0L;
+            updateTimerView(s, s.countdown);
+            return;
+        }
+        s.lastClickAt = now;
+
+        if (s.running) {
+            // 1 clique enquanto roda -> pausa
+            s.accumulated = s.currentMs();
+            if (s.countdown) s.accumulated = s.countdownFrom - s.accumulated;
+            s.running = false;
+        } else {
+            // 1 clique parado -> retoma / inicia
+            s.startedAt = now;
+            s.running = true;
+        }
+    }
+
+    private void updateTimerView(TimerState s, boolean countdown) {
+        long ms = s.currentMs();
+        if (s.running) {
+            s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
+        } else if (ms == 0L && s.accumulated == 0L) {
+            s.view.setText(s.idleText);
+        } else {
+            s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
+        }
+    }
+
+    private void startAll() {
+        long now = SystemClock.elapsedRealtime();
+        for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
+            if (!s.running) {
+                s.startedAt = now;
+                s.running = true;
+            }
+        }
+    }
+
+    private void stopAll() {
+        for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
+            if (s.running) {
+                long cur = s.currentMs();
+                s.accumulated = s.countdown ? (s.countdownFrom - cur) : cur;
+                s.running = false;
+            }
+        }
+    }
+
+    private void resetAll() {
+        for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
+            s.running = false;
+            s.accumulated = 0L;
+            s.startedAt = SystemClock.elapsedRealtime();
+            s.view.setText(s.idleText);
+        }
     }
 
     private Button makeFlatButton(String text) {
@@ -228,7 +320,7 @@ public class OverlayService extends Service {
         return b;
     }
 
-    // --- MENU SETTINGS ESTILO RETRÔ QUADRADINHO ---
+    // --- MENU SETTINGS ---
     @SuppressWarnings("deprecation")
     private void showSettingsMenu(View anchor) {
         if (activePopup != null && activePopup.isShowing()) {
@@ -239,11 +331,9 @@ public class OverlayService extends Service {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
-        menu.setMinimumWidth(dp(160));
-        // borda quadrada simples via padding + fundo sólido (sem cantos arredondados)
+        menu.setMinimumWidth(dp(180));
         menu.setPadding(1, 1, 1, 1);
 
-        // Itens
         addMenuItem(menu, "Change theme", false, v -> {
             isWhiteTheme = !isWhiteTheme;
             activePopup.dismiss();
@@ -255,6 +345,11 @@ public class OverlayService extends Service {
             showBgColorPicker(anchor);
         });
 
+        addMenuItem(menu, "Size", false, v -> {
+            activePopup.dismiss();
+            showSizeSubmenu(anchor);
+        });
+
         addMenuItem(menu, "Reset Position", false, v -> {
             params.x = 0;
             params.y = 120;
@@ -262,9 +357,9 @@ public class OverlayService extends Service {
             activePopup.dismiss();
         });
 
-        addMenuItem(menu, "Stop", false, v -> {
+        addMenuItem(menu, "Stop All", false, v -> {
             activePopup.dismiss();
-            stopSelf();
+            stopAll();
         });
 
         addMenuItem(menu, "Exit", false, v -> {
@@ -272,14 +367,46 @@ public class OverlayService extends Service {
             stopSelf();
         });
 
-        activePopup = new PopupWindow(
-                menu,
+        activePopup = new PopupWindow(menu,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                true);
+                ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showSizeSubmenu(View anchor) {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        menu.setMinimumWidth(dp(140));
+
+        String[] labels = {"Tiny", "Small", "Default", "Large"};
+        float[] scales = {0.7f, 0.85f, 1.0f, 1.25f};
+        for (int i = 0; i < labels.length; i++) {
+            final float sc = scales[i];
+            boolean selected = Math.abs(sizeScale - sc) < 0.01f;
+            addMenuItem(menu, labels[i], selected, v -> {
+                sizeScale = sc;
+                applySize();
+                activePopup.dismiss();
+            });
+        }
+
+        activePopup = new PopupWindow(menu,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void applySize() {
+        profileTopLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f * sizeScale);
+        profileTopRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f * sizeScale);
+        profileMidRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f * sizeScale);
+        mainTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 76f * sizeScale);
     }
 
     private void addMenuItem(LinearLayout parent, String label, boolean selected, View.OnClickListener onClick) {
@@ -298,7 +425,7 @@ public class OverlayService extends Service {
         parent.addView(tv);
     }
 
-    // --- SUBMENU / PICKER DE COR DE FUNDO ---
+    // --- PICKER DE COR DE FUNDO ---
     @SuppressWarnings("deprecation")
     private void showBgColorPicker(View anchor) {
         LinearLayout box = new LinearLayout(this);
@@ -312,7 +439,6 @@ public class OverlayService extends Service {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         box.addView(title);
 
-        // Paleta rápida quadradinha
         int[] palette = {
                 Color.BLACK, Color.parseColor("#1C031C"), Color.parseColor("#2B1B4F"),
                 Color.parseColor("#102A43"), Color.parseColor("#3B0B0B"), Color.WHITE
@@ -335,11 +461,9 @@ public class OverlayService extends Service {
         }
         box.addView(row);
 
-        // Alpha slider
         SeekBar sb = new SeekBar(this);
         sb.setMax(255);
-        int a = Color.alpha(hudBgColor);
-        sb.setProgress(a);
+        sb.setProgress(Color.alpha(hudBgColor));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 hudBgColor = Color.argb(p, Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor));
@@ -350,11 +474,9 @@ public class OverlayService extends Service {
         });
         box.addView(sb);
 
-        activePopup = new PopupWindow(
-                box,
+        activePopup = new PopupWindow(box,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                true);
+                ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -365,22 +487,13 @@ public class OverlayService extends Service {
                 TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
-    private void startAll() {
-        if (globalRunning) return;
-        mainStartedAt = SystemClock.elapsedRealtime();
-        globalRunning = true;
-        container.post(ticker);
-    }
-
-    private void resetAll() {
-        globalRunning = false;
-        mainAccumulated = 0L;
-        mainStartedAt = SystemClock.elapsedRealtime();
-        mainTimer.setText("0:00:000");
-        profileTopLeft.setText("5:000");
-        profileTopRight.setText("5:000");
-        profileMidRight.setText("5:000");
-        container.removeCallbacks(ticker);
+    private String formatThree(long ms) {
+        long tenths = ms / 100;
+        long t = tenths % 10;
+        long totalS = tenths / 10;
+        long s = totalS % 60;
+        long m = totalS / 60;
+        return String.format("%d:%02d.%d", m, s, t);
     }
 
     private String formatPrecise(long ms) {
@@ -392,7 +505,6 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
-        globalRunning = false;
         if (container != null) {
             container.removeCallbacks(ticker);
             if (wm != null) wm.removeView(container);
