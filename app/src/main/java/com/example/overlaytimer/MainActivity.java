@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/example/overlaytimer/MainActivity.java
 package com.example.overlaytimer;
 
 import android.app.Activity;
@@ -33,14 +34,9 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if (Settings.canDrawOverlays(this)) startOverlay();
-    }
-
     private void startOverlay() {
         Intent i = new Intent(this, OverlayService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
         else startService(i);
     }
-  }
+}
