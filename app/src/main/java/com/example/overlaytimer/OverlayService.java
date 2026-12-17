@@ -1,7 +1,8 @@
 // language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
-// *Cada profile usa SystemClock.elapsedRealtime() com offset individual pra não
-//  derivar; o timer central usa formato m:ss:mmm com 3 dígitos de milissegundo.
-//  Os botões são flat (StateListDrawable transparente com realce #22FFFFFF no toque).*
+// *O menu Settings é um PopupWindow quadrado (width fixa, cantos retos, sem sombra/elevation)
+//  com destaque azul #1A73E8 na linha selecionada. O tema troca o fundo e texto DO POPUP
+//  e dos botões/painel de controle, mas NÃO altera a cor individual dos 3 profiles (5:000).
+//  O Background Color muda apenas o fundo do container principal do cronômetro.*
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -21,9 +22,12 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 public class OverlayService extends Service {
@@ -43,8 +47,11 @@ public class OverlayService extends Service {
     private long mainStartedAt = 0L;
     private long mainAccumulated = 0L;
 
-    // offsets fixos de 5:000 para os 3 profiles
-    private static final long FIVE_SECONDS = 5000L;
+    // Estado do menu Settings
+    private boolean isWhiteTheme = true; // true = fundo branco/texto preto, false = preto/branco
+    private int hudBgColor = Color.BLACK;
+    private PopupWindow activePopup;
+    private static final int HIGHLIGHT_BLUE = Color.parseColor("#1A73E8");
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -52,7 +59,6 @@ public class OverlayService extends Service {
             if (!globalRunning) return;
             long ms = mainAccumulated + (SystemClock.elapsedRealtime() - mainStartedAt);
             mainTimer.setText(formatPrecise(ms));
-            // profiles mantêm 5:000 (ou podem contar junto se quiser depois)
             container.postDelayed(this, 33);
         }
     };
@@ -84,7 +90,7 @@ public class OverlayService extends Service {
         container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setGravity(Gravity.CENTER_HORIZONTAL);
-        container.setBackgroundColor(Color.BLACK);
+        container.setBackgroundColor(hudBgColor);
         container.setPadding(16, 16, 16, 16);
 
         // --- linha superior: profile esquerdo (azul) + coluna direita (roxo/magenta) ---
@@ -146,10 +152,11 @@ public class OverlayService extends Service {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
 
-        btnSettings = makeFlatButton("settings", Color.parseColor("#E6E6E6"));
-        btnStartAll = makeFlatButton("start all", Color.parseColor("#E6E6E6"));
-        btnResetAll = makeFlatButton("reset all", Color.parseColor("#E6E6E6"));
+        btnSettings = makeFlatButton("settings");
+        btnStartAll = makeFlatButton("start all");
+        btnResetAll = makeFlatButton("reset all");
 
+        btnSettings.setOnClickListener(v -> showSettingsMenu(v));
         btnStartAll.setOnClickListener(v -> startAll());
         btnResetAll.setOnClickListener(v -> resetAll());
 
@@ -203,10 +210,10 @@ public class OverlayService extends Service {
         wm.addView(container, params);
     }
 
-    private Button makeFlatButton(String text, int color) {
+    private Button makeFlatButton(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextColor(color);
+        b.setTextColor(Color.parseColor("#E6E6E6"));
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         b.setAllCaps(false);
         b.setPadding(12, 6, 12, 6);
@@ -219,6 +226,143 @@ public class OverlayService extends Service {
         bg.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
         b.setBackground(bg);
         return b;
+    }
+
+    // --- MENU SETTINGS ESTILO RETRÔ QUADRADINHO ---
+    @SuppressWarnings("deprecation")
+    private void showSettingsMenu(View anchor) {
+        if (activePopup != null && activePopup.isShowing()) {
+            activePopup.dismiss();
+            return;
+        }
+
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        menu.setMinimumWidth(dp(160));
+        // borda quadrada simples via padding + fundo sólido (sem cantos arredondados)
+        menu.setPadding(1, 1, 1, 1);
+
+        // Itens
+        addMenuItem(menu, "Change theme", false, v -> {
+            isWhiteTheme = !isWhiteTheme;
+            activePopup.dismiss();
+            showSettingsMenu(anchor);
+        });
+
+        addMenuItem(menu, "Background color", false, v -> {
+            activePopup.dismiss();
+            showBgColorPicker(anchor);
+        });
+
+        addMenuItem(menu, "Reset Position", false, v -> {
+            params.x = 0;
+            params.y = 120;
+            wm.updateViewLayout(container, params);
+            activePopup.dismiss();
+        });
+
+        addMenuItem(menu, "Stop", false, v -> {
+            activePopup.dismiss();
+            stopSelf();
+        });
+
+        addMenuItem(menu, "Exit", false, v -> {
+            activePopup.dismiss();
+            stopSelf();
+        });
+
+        activePopup = new PopupWindow(
+                menu,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void addMenuItem(LinearLayout parent, String label, boolean selected, View.OnClickListener onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (selected) {
+            tv.setBackgroundColor(HIGHLIGHT_BLUE);
+            tv.setTextColor(Color.WHITE);
+        } else {
+            tv.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+            tv.setTextColor(isWhiteTheme ? Color.BLACK : Color.WHITE);
+        }
+        tv.setOnClickListener(onClick);
+        parent.addView(tv);
+    }
+
+    // --- SUBMENU / PICKER DE COR DE FUNDO ---
+    @SuppressWarnings("deprecation")
+    private void showBgColorPicker(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Background color");
+        title.setTextColor(isWhiteTheme ? Color.BLACK : Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        box.addView(title);
+
+        // Paleta rápida quadradinha
+        int[] palette = {
+                Color.BLACK, Color.parseColor("#1C031C"), Color.parseColor("#2B1B4F"),
+                Color.parseColor("#102A43"), Color.parseColor("#3B0B0B"), Color.WHITE
+        };
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        for (int c : palette) {
+            View swatch = new View(this);
+            swatch.setBackgroundColor(c);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            swatch.setLayoutParams(lp);
+            swatch.setOnClickListener(v -> {
+                hudBgColor = c;
+                container.setBackgroundColor(c);
+                activePopup.dismiss();
+            });
+            row.addView(swatch);
+        }
+        box.addView(row);
+
+        // Alpha slider
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(255);
+        int a = Color.alpha(hudBgColor);
+        sb.setProgress(a);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                hudBgColor = Color.argb(p, Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor));
+                container.setBackgroundColor(hudBgColor);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(sb);
+
+        activePopup = new PopupWindow(
+                box,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private int dp(int v) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
     private void startAll() {
