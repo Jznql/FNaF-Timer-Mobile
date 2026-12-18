@@ -553,9 +553,7 @@ public class OverlayService extends Service {
                         ix = params.x; iy = params.y;
                         tx = e.getRawX(); ty = e.getRawY();
                         dragging = false;
-                        if (moveMode) {
-                            return true;
-                        }
+                        if (moveMode) return true;
                         edgeMode = detectEdge(v, e);
                         if (edgeMode != 0) {
                             edgeStartRawX = e.getRawX();
@@ -1081,19 +1079,20 @@ public class OverlayService extends Service {
         }
     }
 
-    private void dismissPopupOnOutsideTouch(PopupWindow pw, View anchor) {
+    private void showPopup(PopupWindow pw, View anchor) {
+        pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pw.setElevation(0f);
         pw.setOutsideTouchable(true);
         pw.setFocusable(true);
         pw.setTouchInterceptor((v, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_OUTSIDE ||
-                    event.getAction() == MotionEvent.ACTION_DOWN) {
+            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
                 pw.dismiss();
-                if (moveMode) {
-                    setMoveMode(false);
-                }
+                if (moveMode) setMoveMode(false);
+                return true;
             }
             return false;
         });
+        pw.showAsDropDown(anchor, 0, 0);
     }
 
     private void setMoveMode(boolean enable) {
@@ -1122,7 +1121,7 @@ public class OverlayService extends Service {
             activePopup.dismiss();
         });
         addMenuItem(menu, "Size menu", false, v -> { activePopup.dismiss(); showMenuSizeMenu(anchor); });
-        addMenuItem(menu, moveMode ? "Move Mode: ON (toque fora p/ sair)" : "Move Mode: OFF", moveMode, v -> {
+        addMenuItem(menu, moveMode ? "Move Mode: ON" : "Move Mode: OFF", moveMode, v -> {
             setMoveMode(!moveMode);
             activePopup.dismiss();
         });
@@ -1144,10 +1143,7 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(menu, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showMenuSizeMenu(View anchor) {
@@ -1177,10 +1173,7 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showCustomMenuSizeInput(View anchor) {
@@ -1218,10 +1211,7 @@ public class OverlayService extends Service {
         box.addView(btnApply);
 
         activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void launchPick(String extraKey, int value) {
@@ -1245,10 +1235,7 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Profile Main...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 4); });
 
         activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showMenuThemeMenu(View anchor) {
@@ -1257,17 +1244,14 @@ public class OverlayService extends Service {
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(200));
 
-        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
-        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
-        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; savePrefs(); activePopup.dismiss(); });
+        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; savePrefs(); activePopup.dismiss(); });
+        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; savePrefs(); activePopup.dismiss(); });
         addMenuItem(menu, "Custom RGB...", menuThemeMode == 3, v -> { activePopup.dismiss(); showMenuCustomColorPicker(anchor); });
         addMenuItem(menu, "Import Image...", menuThemeMode == 4, v -> { activePopup.dismiss(); launchPick("pickImageTarget", 0); });
 
         activePopup = new PopupWindow(menu, dp(210), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showMenuCustomColorPicker(View anchor) {
@@ -1303,10 +1287,7 @@ public class OverlayService extends Service {
         }
 
         activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showBgColorPicker(View anchor) {
@@ -1384,10 +1365,7 @@ public class OverlayService extends Service {
         }
 
         activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showImageAdjustments(View anchor) {
@@ -1434,10 +1412,7 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private interface IntCallback { void onValue(int v); }
@@ -1480,10 +1455,7 @@ public class OverlayService extends Service {
         }
 
         activePopup = new PopupWindow(menu, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void showColorPickerForTimer(int profileIndex, View anchor) {
@@ -1532,10 +1504,7 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        activePopup.setElevation(0f);
-        dismissPopupOnOutsideTouch(activePopup, anchor);
-        activePopup.showAsDropDown(anchor, 0, 0);
+        showPopup(activePopup, anchor);
     }
 
     private void addColorControls(LinearLayout parent, int initialColor, IntCallback onChange) {
