@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -654,4 +655,13 @@ public class OverlayService extends Service {
 
     private String formatPrecise(long ms) {
         long minutes = ms / 60000, seconds = (ms / 1000) % 60, millis = ms % 1000;
-        return String.format("%d:%02d
+        return String.format("%d:%02d:%03d", minutes, seconds, millis);
+    }
+
+    @Override public void onDestroy() {
+        if (container != null) { container.removeCallbacks(ticker); if (wm != null) wm.removeView(container); }
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}
