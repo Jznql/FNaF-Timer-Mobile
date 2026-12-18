@@ -35,7 +35,10 @@ public class OverlayService extends Service {
     private TextView profileTopLeft, profileTopRight, profileMidRight, mainTimer;
     private Button btnSettings, btnStartAll, btnStopAll, btnResetAll;
 
-    private boolean isWhiteTheme = true;
+    // Tema do menu: 0 = System (detecta no boot), 1 = Black, 2 = White, 3 = Custom
+    private int menuThemeMode = 1;
+    private boolean menuDark = true; // true = fundo preto/texto branco, false = fundo branco/texto preto
+    private int menuCustomBg = Color.BLACK;
     private int hudBgColor = Color.BLACK;
     private PopupWindow activePopup;
     private static final int HIGHLIGHT_BLUE = Color.parseColor("#1A73E8");
@@ -51,12 +54,17 @@ public class OverlayService extends Service {
 
     private final Typeface[] profileFonts = new Typeface[4];
     private final int[] profileFontId = {0, 0, 0, 0};
+    private final int[] profileColors = {
+            Color.parseColor("#1A5CFF"),
+            Color.parseColor("#9B7BFF"),
+            Color.parseColor("#D91AFF"),
+            Color.WHITE
+    };
 
     private boolean pinching = false;
     private float pinchStartDist = 0f, pinchStartScale = 1.0f;
 
-    // só direita (2) e base (4) redimensionam
-    private int edgeMode = 0;
+    private int edgeMode = 0; // só 2=direita, 4=base
     private float edgeStartRawX = 0f, edgeStartRawY = 0f;
     private int edgeStartW = 0, edgeStartH = 0, edgeStartX = 0, edgeStartY = 0;
     private static final int EDGE_PX = 36;
@@ -120,8 +128,8 @@ public class OverlayService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         screenW = getResources().getDisplayMetrics().widthPixels;
         screenH = getResources().getDisplayMetrics().heightPixels;
-        minW = dp(220);
-        minH = dp(110);
+        minW = dp(180);
+        minH = dp(100);
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
 
         buildHud();
@@ -150,14 +158,15 @@ public class OverlayService extends Service {
         container.setBackgroundColor(hudBgColor);
         container.setClipChildren(true);
         container.setClipToPadding(true);
+        container.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        profileTopLeft = makeTimerView("5:000", "#1A5CFF", BASE_PROFILE_SP, 0);
-        profileTopRight = makeTimerView("5:000", "#9B7BFF", BASE_PROFILE_SP, 1);
-        profileMidRight = makeTimerView("5:000", "#D91AFF", BASE_PROFILE_SP, 2);
+        profileTopLeft = makeTimerView("5:000", profileColors[0], BASE_PROFILE_SP, 0);
+        profileTopRight = makeTimerView("5:000", profileColors[1], BASE_PROFILE_SP, 1);
+        profileMidRight = makeTimerView("5:000", profileColors[2], BASE_PROFILE_SP, 2);
 
         tLeft = makeState(profileTopLeft, true, 5000L, "5:000", 0);
         tTopRight = makeState(profileTopRight, true, 5000L, "5:000", 1);
@@ -179,7 +188,7 @@ public class OverlayService extends Service {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         container.addView(topRow);
 
-        mainTimer = makeTimerView("0:00:000", "#FFFFFF", BASE_MAIN_SP, 3);
+        mainTimer = makeTimerView("0:00:000", profileColors[3], BASE_MAIN_SP, 3);
         tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
         container.addView(mainTimer);
 
@@ -232,7 +241,6 @@ public class OverlayService extends Service {
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
 
-                // PINÇA: redimensiona mantendo o canto superior esquerdo fixo
                 if (e.getPointerCount() == 2) {
                     if (action == MotionEvent.ACTION_POINTER_DOWN) {
                         pinching = true;
@@ -296,10 +304,10 @@ public class OverlayService extends Service {
         });
 
         wm.addView(container, params);
-        container.post(this::updateUiScale);
+        container.post(this::applyAutoSizeConfig);
     }
 
-    // Só DIREITA (2) e BASE (4) redimensionam. ESQUERDA e TOPO retornam 0.
+    // Só direita (2) e base (4) redimensionam; x/y ficam fixos
     private int detectEdge(View v, MotionEvent e) {
         float x = e.getX(), y = e.getY();
         int w = v.getWidth(), h = v.getHeight();
@@ -312,10 +320,7 @@ public class OverlayService extends Service {
         int dx = (int) (e.getRawX() - edgeStartRawX);
         int dy = (int) (e.getRawY() - edgeStartRawY);
 
-        int w = edgeStartW;
-        int h = edgeStartH;
-        int x = edgeStartX;
-        int y = edgeStartY;
+        int w = edgeStartW, h = edgeStartH, x = edgeStartX, y = edgeStartY;
 
         if (edgeMode == 2) {
             w = Math.max(minW, Math.min(screenW - x, edgeStartW + dx));
@@ -323,60 +328,48 @@ public class OverlayService extends Service {
             h = Math.max(minH, Math.min(screenH - y, edgeStartH + dy));
         }
 
-        params.x = x;
-        params.y = y;
-        params.width = w;
-        params.height = h;
-
-        sizeScale = clamp(w / (float) dp(BASE_W_DP), 0.5f, 1.8f);
-        updateUiScale();
+        params.x = x; params.y = y; params.width = w; params.height = h;
+        sizeScale = clamp(w / (float) dp(BASE_W_DP), 0.45f, 1.8f);
+        applyAutoSizeConfig();
         wm.updateViewLayout(container, params);
     }
 
     private void applyCornerSize(float newScale) {
-        sizeScale = clamp(newScale, 0.5f, 1.8f);
+        sizeScale = clamp(newScale, 0.45f, 1.8f);
         int newW = Math.max(minW, Math.min(screenW - params.x, Math.round(dp(BASE_W_DP) * sizeScale)));
         int newH = Math.max(minH, Math.min(screenH - params.y, Math.round(dp(BASE_H_DP) * sizeScale)));
         params.width = newW;
         params.height = newH;
-        updateUiScale();
+        applyAutoSizeConfig();
         wm.updateViewLayout(container, params);
     }
 
-    private void updateUiScale() {
-        if (container == null || mainTimer == null) return;
+    // AutoSizeText: o Android comprime o texto automaticamente pra caber na caixa,
+    // então nada é cortado nem encosta nas bordas.
+    private void applyAutoSizeConfig() {
+        if (profileTopLeft == null) return;
 
-        float w = params.width > 0 ? params.width : container.getWidth();
-        float h = params.height > 0 ? params.height : container.getHeight();
-        if (w <= 0) w = dp(BASE_W_DP);
-        if (h <= 0) h = dp(BASE_H_DP);
-
-        // escala proporcional à largura e altura da janela
-        float scaleW = w / (float) dp(BASE_W_DP);
-        float scaleH = h / (float) dp(BASE_H_DP);
-        sizeScale = clamp(Math.min(scaleW, scaleH), 0.45f, 1.8f);
-
-        int padH = Math.max(dp(4), Math.round(dp(10) * sizeScale));
-        int padV = Math.max(dp(3), Math.round(dp(8) * sizeScale));
+        int padH = Math.max(dp(4), Math.round(dp(10) * clamp(sizeScale, 0.5f, 1.5f)));
+        int padV = Math.max(dp(3), Math.round(dp(8) * clamp(sizeScale, 0.5f, 1.5f)));
         container.setPadding(padH, padV, padH, padV);
 
-        profileTopLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        profileTopRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        profileMidRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        mainTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_MAIN_SP * sizeScale);
+        configureAutoSize(profileTopLeft);
+        configureAutoSize(profileTopRight);
+        configureAutoSize(profileMidRight);
+        configureAutoSize(mainTimer);
 
-        float btnSp = 14f * Math.max(0.65f, sizeScale);
+        float btnSp = 14f * Math.max(0.6f, sizeScale);
         btnSettings.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         btnStartAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         btnStopAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         btnResetAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
+    }
 
-        int btnPadH = Math.max(dp(2), Math.round(dp(6) * sizeScale));
-        int btnPadV = Math.max(dp(1), Math.round(dp(2) * sizeScale));
-        btnSettings.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
-        btnStartAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
-        btnStopAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
-        btnResetAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
+    private void configureAutoSize(TextView tv) {
+        tv.setAutoSizeTextTypeUniformWithConfiguration(
+                6, 120, 1, TypedValue.COMPLEX_UNIT_SP);
+        tv.setIncludeFontPadding(false);
+        tv.setSingleLine(true);
     }
 
     private void clampPosition() {
@@ -386,15 +379,16 @@ public class OverlayService extends Service {
         params.y = clampInt(params.y, 0, Math.max(0, screenH - h));
     }
 
-    private TextView makeTimerView(String initial, String colorHex, float spSize, int profileIndex) {
+    private TextView makeTimerView(String initial, int color, float spSize, int profileIndex) {
         TextView tv = new TextView(this);
         tv.setText(initial);
-        tv.setTextColor(Color.parseColor(colorHex));
+        tv.setTextColor(color);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize);
         tv.setTypeface(profileFonts[profileIndex]);
         tv.setSingleLine(true);
         tv.setMaxLines(1);
         tv.setIncludeFontPadding(false);
+        tv.setPadding(dp(2), 0, dp(2), 0);
         tv.setClickable(true);
         tv.setFocusable(true);
         return tv;
@@ -420,13 +414,23 @@ public class OverlayService extends Service {
             case 2: profileMidRight.setTypeface(tf); break;
             case 3: mainTimer.setTypeface(tf); break;
         }
-        updateUiScale();
+        applyAutoSizeConfig();
+    }
+
+    private void applyColorToProfile(int profileIndex, int color) {
+        profileColors[profileIndex] = color;
+        switch (profileIndex) {
+            case 0: profileTopLeft.setTextColor(color); break;
+            case 1: profileTopRight.setTextColor(color); break;
+            case 2: profileMidRight.setTextColor(color); break;
+            case 3: mainTimer.setTextColor(color); break;
+        }
     }
 
     private void showProfileFontMenu(View anchor) {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
         menu.setMinimumWidth(dp(200));
 
         String[] profiles = {"Profile Azul (esq)", "Profile Roxo (dir cima)", "Profile Magenta (dir baixo)", "Cronômetro Principal"};
@@ -447,7 +451,7 @@ public class OverlayService extends Service {
     private void showFontPickerFor(int profileIndex, View anchor) {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
         menu.setMinimumWidth(dp(190));
 
         addMenuItem(menu, "System Default", profileFontId[profileIndex] == 0, v -> {
@@ -471,6 +475,152 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showTimerThemeMenu(View anchor) {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+        menu.setMinimumWidth(dp(220));
+
+        String[] profiles = {"Timer 1 (Azul/Esq)", "Timer 2 (Roxo/Cima)", "Timer 3 (Magenta/Baixo)", "Cronômetro Principal"};
+        for (int i = 0; i < profiles.length; i++) {
+            final int idx = i;
+            addMenuItem(menu, profiles[i], false, v -> {
+                activePopup.dismiss();
+                showColorPickerForTimer(idx, anchor);
+            });
+        }
+
+        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showColorPickerForTimer(int profileIndex, View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Cor do timer");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        box.addView(title);
+
+        // paleta rápida
+        int[] palette = {
+                Color.WHITE, Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"),
+                Color.parseColor("#D91AFF"), Color.parseColor("#22FF22"), Color.parseColor("#E8202A")
+        };
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        for (int c : palette) {
+            View swatch = new View(this);
+            swatch.setBackgroundColor(c);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            swatch.setLayoutParams(lp);
+            swatch.setOnClickListener(v -> {
+                applyColorToProfile(profileIndex, c);
+                activePopup.dismiss();
+            });
+            row.addView(swatch);
+        }
+        box.addView(row);
+
+        // RGB sliders para qualquer cor
+        final int[] rgb = {Color.red(profileColors[profileIndex]), Color.green(profileColors[profileIndex]), Color.blue(profileColors[profileIndex])};
+        SeekBar[] bars = new SeekBar[3];
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    applyColorToProfile(profileIndex, Color.rgb(rgb[0], rgb[1], rgb[2]));
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+            bars[i] = sb;
+        }
+
+        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private boolean isMenuDark() {
+        if (menuThemeMode == 1) return true;
+        if (menuThemeMode == 2) return false;
+        if (menuThemeMode == 3) {
+            // determina pelo brilho do fundo custom
+            return (Color.red(menuCustomBg) + Color.green(menuCustomBg) + Color.blue(menuCustomBg)) < 380;
+        }
+        // system: se o tema noturno do Android estiver ativo
+        int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void showMenuThemeMenu(View anchor) {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+        menu.setMinimumWidth(dp(180));
+
+        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Custom...", menuThemeMode == 3, v -> { activePopup.dismiss(); showMenuCustomColorPicker(anchor); });
+
+        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showMenuCustomColorPicker(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Menu custom color");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        box.addView(title);
+
+        final int[] rgb = {Color.red(menuCustomBg), Color.green(menuCustomBg), Color.blue(menuCustomBg)};
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    menuCustomBg = Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    menuThemeMode = 3;
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+        }
+
+        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -556,11 +706,12 @@ public class OverlayService extends Service {
 
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
-        menu.setMinimumWidth(dp(180));
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+        menu.setMinimumWidth(dp(190));
 
-        addMenuItem(menu, "Change theme", false, v -> { isWhiteTheme = !isWhiteTheme; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Menu theme", false, v -> { activePopup.dismiss(); showMenuThemeMenu(anchor); });
         addMenuItem(menu, "Background color", false, v -> { activePopup.dismiss(); showBgColorPicker(anchor); });
+        addMenuItem(menu, "Timer theme", false, v -> { activePopup.dismiss(); showTimerThemeMenu(anchor); });
         addMenuItem(menu, "Size", false, v -> { activePopup.dismiss(); showSizeSubmenu(anchor); });
         addMenuItem(menu, "Custom Font (Profile)", false, v -> { activePopup.dismiss(); showProfileFontMenu(anchor); });
         addMenuItem(menu, "Reset Position", false, v -> {
@@ -581,7 +732,7 @@ public class OverlayService extends Service {
     private void showSizeSubmenu(View anchor) {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        menu.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
         menu.setMinimumWidth(dp(140));
         String[] labels = {"Tiny", "Small", "Default", "Large"};
         float[] scales = {0.65f, 0.8f, 1.0f, 1.3f};
@@ -601,8 +752,13 @@ public class OverlayService extends Service {
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tv.setPadding(dp(14), dp(10), dp(14), dp(10));
-        if (selected) { tv.setBackgroundColor(HIGHLIGHT_BLUE); tv.setTextColor(Color.WHITE); }
-        else { tv.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK); tv.setTextColor(isWhiteTheme ? Color.BLACK : Color.WHITE); }
+        if (selected) {
+            tv.setBackgroundColor(HIGHLIGHT_BLUE);
+            tv.setTextColor(Color.WHITE);
+        } else {
+            tv.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
+            tv.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        }
         tv.setOnClickListener(onClick);
         parent.addView(tv);
     }
@@ -611,16 +767,17 @@ public class OverlayService extends Service {
     private void showBgColorPicker(View anchor) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
+        box.setBackgroundColor(isMenuDark() ? Color.BLACK : Color.WHITE);
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         TextView title = new TextView(this);
         title.setText("Background color");
-        title.setTextColor(isWhiteTheme ? Color.BLACK : Color.WHITE);
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         box.addView(title);
 
-        int[] palette = { Color.BLACK, Color.parseColor("#1C031C"), Color.parseColor("#2B1B4F"), Color.parseColor("#102A43"), Color.parseColor("#3B0B0B"), Color.WHITE };
+        int[] palette = { Color.BLACK, Color.parseColor("#1C031C"), Color.parseColor("#2B1B4F"),
+                Color.parseColor("#102A43"), Color.parseColor("#3B0B0B"), Color.WHITE };
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(8), 0, dp(8));
@@ -630,14 +787,39 @@ public class OverlayService extends Service {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
             lp.setMargins(dp(4), 0, dp(4), 0);
             swatch.setLayoutParams(lp);
-            swatch.setOnClickListener(v -> { hudBgColor = c; container.setBackgroundColor(c); activePopup.dismiss(); });
+            swatch.setOnClickListener(v -> {
+                hudBgColor = c;
+                container.setBackgroundColor(c);
+                activePopup.dismiss();
+            });
             row.addView(swatch);
         }
         box.addView(row);
 
-        SeekBar sb = new SeekBar(this);
-        sb.setMax(255); sb.setProgress(Color.alpha(hudBgColor));
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        // RGB custom para qualquer cor
+        final int[] rgb = {Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor)};
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    hudBgColor = Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    container.setBackgroundColor(hudBgColor);
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+        }
+
+        // alpha
+        SeekBar alpha = new SeekBar(this);
+        alpha.setMax(255);
+        alpha.setProgress(Color.alpha(hudBgColor));
+        alpha.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 hudBgColor = Color.argb(p, Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor));
                 container.setBackgroundColor(hudBgColor);
@@ -645,7 +827,7 @@ public class OverlayService extends Service {
             @Override public void onStartTrackingTouch(SeekBar s) {}
             @Override public void onStopTrackingTouch(SeekBar s) {}
         });
-        box.addView(sb);
+        box.addView(alpha);
 
         activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
