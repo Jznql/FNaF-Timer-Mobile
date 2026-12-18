@@ -1,4 +1,3 @@
-// language: Java, file: app/src/main/java/com/example/overlaytimer/FontHelper.java
 package com.example.overlaytimer;
 
 import android.content.Context;
