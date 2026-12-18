@@ -1,8 +1,6 @@
 // language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
-// *Os 3 profiles contam 5,000s (5s + 3 dígitos de milissegundo) e o main conta subindo.
-//  Toque simples pausa/retoma; duplo toque (<300ms) ZERA o timer (não reinicia).
-//  Pinça com dois dedos no bloco reduz/aumenta a escala; arrastar a borda esquerda
-//  ou a borda inferior redimensiona largura/altura da janela.*
+// *Os métodos currentMs/currentMsInternal agora vivem dentro de TimerState,
+//  corrigindo os 4 erros de "cannot find symbol" do compileDebugJavaWithJavac.*
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -53,16 +51,26 @@ public class OverlayService extends Service {
         boolean countdown = false;
         long countdownFrom = 0L;
         String idleText;
+
+        long currentMs() {
+            if (!running) return accumulated;
+            long el = accumulated + (SystemClock.elapsedRealtime() - startedAt);
+            if (countdown) {
+                long left = countdownFrom - el;
+                return left < 0 ? 0 : left;
+            }
+            return el;
+        }
+
+        long currentMsInternal() {
+            return countdown ? countdownFrom - currentMs() : currentMs();
+        }
     }
 
     private TimerState tLeft, tTopRight, tMidRight, tMain;
 
-    // escala do conteúdo (fonte/altura) e tamanho de janela (px)
     private float sizeScale = 1.0f;
-    private int winWidthPx = 0;   // 0 = MATCH_PARENT
-    private int winHeightPx = 0;  // 0 = WRAP_CONTENT
 
-    // pinça / resize
     private boolean pinching = false;
     private float pinchStartDist = 0f;
     private float pinchStartScale = 1.0f;
@@ -193,7 +201,6 @@ public class OverlayService extends Service {
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
 
-                // PINÇA (2 dedos): ajusta escala do conteúdo
                 if (e.getPointerCount() == 2) {
                     if (action == MotionEvent.ACTION_POINTER_DOWN) {
                         pinching = true;
@@ -222,7 +229,6 @@ public class OverlayService extends Service {
                         ix = params.x; iy = params.y;
                         tx = e.getRawX(); ty = e.getRawY();
                         dragging = false;
-                        // checa se pegou na borda esquerda ou inferior
                         resizingLeft = e.getX() <= EDGE_PX;
                         resizingBottom = e.getY() >= v.getHeight() - EDGE_PX;
                         if (resizingLeft || resizingBottom) {
@@ -311,7 +317,6 @@ public class OverlayService extends Service {
     private void onTimerClick(TimerState s) {
         long now = SystemClock.elapsedRealtime();
         if (now - s.lastClickAt < 300) {
-            // DUPLO CLIQUE -> zera (não reinicia)
             s.running = false;
             s.accumulated = 0L;
             s.startedAt = now;
@@ -330,27 +335,9 @@ public class OverlayService extends Service {
         }
     }
 
-    private long currentMsInternal(TimerState s) {
-        return s.countdown ? s.countdownFrom - s.currentMs(s) : s.currentMs(s);
-    }
-
-    private long currentMs(TimerState s) {
-        if (!s.running) return s.accumulated;
-        long el = s.accumulated + (SystemClock.elapsedRealtime() - s.startedAt);
-        if (s.countdown) {
-            long left = s.countdownFrom - el;
-            return left < 0 ? 0 : left;
-        }
-        return el;
-    }
-
     private void updateTimerView(TimerState s, boolean countdown) {
-        long ms = s.currentMs(s);
-        if (s.running) {
-            s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
-        } else {
-            s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
-        }
+        long ms = s.currentMs();
+        s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
     }
 
     private void startAll() {
@@ -366,7 +353,7 @@ public class OverlayService extends Service {
     private void stopAll() {
         for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
             if (s.running) {
-                s.accumulated = currentMsInternal(s);
+                s.accumulated = s.currentMsInternal();
                 s.running = false;
             }
         }
@@ -399,7 +386,6 @@ public class OverlayService extends Service {
         return b;
     }
 
-    // --- MENU SETTINGS ---
     @SuppressWarnings("deprecation")
     private void showSettingsMenu(View anchor) {
         if (activePopup != null && activePopup.isShowing()) {
