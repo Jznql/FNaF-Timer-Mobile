@@ -1,7 +1,8 @@
 // language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
-// *Toque simples: pausa/retoma o timer tocado. Dois toques em <300ms: zera e
-//  reinicia a contagem daquele timer. O drag do bloco só inicia quando o dedo
-//  desliza > 16px no container, então o clique chega no TextView filho.*
+// *Os 3 profiles contam 5,000s (5s + 3 dígitos de milissegundo) e o main conta subindo.
+//  Toque simples pausa/retoma; duplo toque (<300ms) ZERA o timer (não reinicia).
+//  Pinça com dois dedos no bloco reduz/aumenta a escala; arrastar a borda esquerda
+//  ou a borda inferior redimensiona largura/altura da janela.*
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -43,7 +44,6 @@ public class OverlayService extends Service {
     private PopupWindow activePopup;
     private static final int HIGHLIGHT_BLUE = Color.parseColor("#1A73E8");
 
-    // estado por timer
     private static class TimerState {
         TextView view;
         boolean running = false;
@@ -53,22 +53,24 @@ public class OverlayService extends Service {
         boolean countdown = false;
         long countdownFrom = 0L;
         String idleText;
-
-        long currentMs() {
-            if (!running) return accumulated;
-            long el = accumulated + (SystemClock.elapsedRealtime() - startedAt);
-            if (countdown) {
-                long left = countdownFrom - el;
-                return left < 0 ? 0 : left;
-            }
-            return el;
-        }
     }
 
     private TimerState tLeft, tTopRight, tMidRight, tMain;
 
-    // tamanho atual (escala dos textos)
-    private float sizeScale = 1.0f; // Tiny .7 / Small .85 / Default 1.0 / Large 1.25
+    // escala do conteúdo (fonte/altura) e tamanho de janela (px)
+    private float sizeScale = 1.0f;
+    private int winWidthPx = 0;   // 0 = MATCH_PARENT
+    private int winHeightPx = 0;  // 0 = WRAP_CONTENT
+
+    // pinça / resize
+    private boolean pinching = false;
+    private float pinchStartDist = 0f;
+    private float pinchStartScale = 1.0f;
+    private boolean resizingLeft = false, resizingBottom = false;
+    private float resizeStartRawX = 0f, resizeStartRawY = 0f;
+    private int resizeStartW = 0, resizeStartH = 0, resizeStartX = 0;
+    private static final int EDGE_PX = 36;
+    private static final int MIN_W = 260, MIN_H = 140;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -182,7 +184,6 @@ public class OverlayService extends Service {
         params.x = 0;
         params.y = 120;
 
-        // drag só quando o dedo sai do clique (movimento > 16px)
         container.setOnTouchListener(new View.OnTouchListener() {
             private int ix, iy;
             private float tx, ty;
@@ -190,15 +191,70 @@ public class OverlayService extends Service {
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getAction()) {
+                int action = e.getActionMasked();
+
+                // PINÇA (2 dedos): ajusta escala do conteúdo
+                if (e.getPointerCount() == 2) {
+                    if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                        pinching = true;
+                        pinchStartDist = dist(e);
+                        pinchStartScale = sizeScale;
+                        return true;
+                    } else if (action == MotionEvent.ACTION_MOVE && pinching) {
+                        float d = dist(e);
+                        if (pinchStartDist > 1f) {
+                            float factor = d / pinchStartDist;
+                            float newScale = clamp(pinchStartScale * factor, 0.5f, 2.0f);
+                            if (Math.abs(newScale - sizeScale) > 0.02f) {
+                                sizeScale = newScale;
+                                applySize();
+                            }
+                        }
+                        return true;
+                    } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                        pinching = false;
+                        return true;
+                    }
+                }
+
+                switch (action) {
                     case MotionEvent.ACTION_DOWN:
                         ix = params.x; iy = params.y;
                         tx = e.getRawX(); ty = e.getRawY();
                         dragging = false;
-                        return false; // deixa o clique seguir para TextView/Botão filho
+                        // checa se pegou na borda esquerda ou inferior
+                        resizingLeft = e.getX() <= EDGE_PX;
+                        resizingBottom = e.getY() >= v.getHeight() - EDGE_PX;
+                        if (resizingLeft || resizingBottom) {
+                            resizeStartRawX = e.getRawX();
+                            resizeStartRawY = e.getRawY();
+                            resizeStartW = (params.width <= 0) ? v.getWidth() : params.width;
+                            resizeStartH = (params.height <= 0) ? v.getHeight() : params.height;
+                            resizeStartX = params.x;
+                            return true;
+                        }
+                        return false;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getRawX() - tx;
                         float dy = e.getRawY() - ty;
+
+                        if (resizingLeft) {
+                            int delta = (int) (e.getRawX() - resizeStartRawX);
+                            int newW = Math.max(MIN_W, resizeStartW - delta);
+                            int actualDelta = resizeStartW - newW;
+                            params.width = newW;
+                            params.x = resizeStartX + actualDelta;
+                            wm.updateViewLayout(container, params);
+                            return true;
+                        }
+                        if (resizingBottom) {
+                            int delta = (int) (e.getRawY() - resizeStartRawY);
+                            int newH = Math.max(MIN_H, resizeStartH + delta);
+                            params.height = newH;
+                            wm.updateViewLayout(container, params);
+                            return true;
+                        }
+
                         if (!dragging && dx * dx + dy * dy > 16 * 16) dragging = true;
                         if (dragging) {
                             params.x = ix + (int) dx;
@@ -208,12 +264,27 @@ public class OverlayService extends Service {
                         }
                         return false;
                     }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        resizingLeft = false;
+                        resizingBottom = false;
+                        break;
                 }
                 return false;
             }
         });
 
         wm.addView(container, params);
+    }
+
+    private float dist(MotionEvent e) {
+        float dx = e.getX(0) - e.getX(1);
+        float dy = e.getY(0) - e.getY(1);
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    private float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
     }
 
     private TextView makeTimerView(String initial, String colorHex, float spSize) {
@@ -240,34 +311,43 @@ public class OverlayService extends Service {
     private void onTimerClick(TimerState s) {
         long now = SystemClock.elapsedRealtime();
         if (now - s.lastClickAt < 300) {
-            // duplo clique -> zera e começa de novo
+            // DUPLO CLIQUE -> zera (não reinicia)
+            s.running = false;
             s.accumulated = 0L;
             s.startedAt = now;
-            s.running = true;
             s.lastClickAt = 0L;
-            updateTimerView(s, s.countdown);
+            s.view.setText(s.countdown ? formatThree(s.countdownFrom) : "0:00:000");
             return;
         }
         s.lastClickAt = now;
 
         if (s.running) {
-            // 1 clique enquanto roda -> pausa
-            s.accumulated = s.currentMs();
-            if (s.countdown) s.accumulated = s.countdownFrom - s.accumulated;
+            s.accumulated = s.currentMsInternal();
             s.running = false;
         } else {
-            // 1 clique parado -> retoma / inicia
             s.startedAt = now;
             s.running = true;
         }
     }
 
+    private long currentMsInternal(TimerState s) {
+        return s.countdown ? s.countdownFrom - s.currentMs(s) : s.currentMs(s);
+    }
+
+    private long currentMs(TimerState s) {
+        if (!s.running) return s.accumulated;
+        long el = s.accumulated + (SystemClock.elapsedRealtime() - s.startedAt);
+        if (s.countdown) {
+            long left = s.countdownFrom - el;
+            return left < 0 ? 0 : left;
+        }
+        return el;
+    }
+
     private void updateTimerView(TimerState s, boolean countdown) {
-        long ms = s.currentMs();
+        long ms = s.currentMs(s);
         if (s.running) {
             s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
-        } else if (ms == 0L && s.accumulated == 0L) {
-            s.view.setText(s.idleText);
         } else {
             s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
         }
@@ -286,8 +366,7 @@ public class OverlayService extends Service {
     private void stopAll() {
         for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
             if (s.running) {
-                long cur = s.currentMs();
-                s.accumulated = s.countdown ? (s.countdownFrom - cur) : cur;
+                s.accumulated = currentMsInternal(s);
                 s.running = false;
             }
         }
@@ -298,7 +377,7 @@ public class OverlayService extends Service {
             s.running = false;
             s.accumulated = 0L;
             s.startedAt = SystemClock.elapsedRealtime();
-            s.view.setText(s.idleText);
+            s.view.setText(s.countdown ? "5:000" : "0:00:000");
         }
     }
 
@@ -386,7 +465,7 @@ public class OverlayService extends Service {
         float[] scales = {0.7f, 0.85f, 1.0f, 1.25f};
         for (int i = 0; i < labels.length; i++) {
             final float sc = scales[i];
-            boolean selected = Math.abs(sizeScale - sc) < 0.01f;
+            boolean selected = Math.abs(sizeScale - sc) < 0.02f;
             addMenuItem(menu, labels[i], selected, v -> {
                 sizeScale = sc;
                 applySize();
@@ -425,7 +504,6 @@ public class OverlayService extends Service {
         parent.addView(tv);
     }
 
-    // --- PICKER DE COR DE FUNDO ---
     @SuppressWarnings("deprecation")
     private void showBgColorPicker(View anchor) {
         LinearLayout box = new LinearLayout(this);
@@ -488,12 +566,11 @@ public class OverlayService extends Service {
     }
 
     private String formatThree(long ms) {
-        long tenths = ms / 100;
-        long t = tenths % 10;
-        long totalS = tenths / 10;
-        long s = totalS % 60;
-        long m = totalS / 60;
-        return String.format("%d:%02d.%d", m, s, t);
+        long minutes = ms / 60000;
+        long seconds = (ms / 1000) % 60;
+        long millis = ms % 1000;
+        if (minutes > 0) return String.format("%d:%02d:%03d", minutes, seconds, millis);
+        return String.format("%d:%03d", seconds, millis);
     }
 
     private String formatPrecise(long ms) {
