@@ -21,6 +21,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.SeekBar;
@@ -35,9 +36,7 @@ public class OverlayService extends Service {
     private TextView profileTopLeft, profileTopRight, profileMidRight, mainTimer;
     private Button btnSettings, btnStartAll, btnStopAll, btnResetAll;
 
-    // Tema do menu: 0 = System (detecta no boot), 1 = Black, 2 = White, 3 = Custom
     private int menuThemeMode = 1;
-    private boolean menuDark = true; // true = fundo preto/texto branco, false = fundo branco/texto preto
     private int menuCustomBg = Color.BLACK;
     private int hudBgColor = Color.BLACK;
     private PopupWindow activePopup;
@@ -47,9 +46,7 @@ public class OverlayService extends Service {
     private int minW, minH;
     private float sizeScale = 1.0f;
 
-    private static final float BASE_PROFILE_SP = 44f;
-    private static final float BASE_MAIN_SP = 64f;
-    private static final int BASE_W_DP = 320;
+    private static final int BASE_W_DP = 280;
     private static final int BASE_H_DP = 170;
 
     private final Typeface[] profileFonts = new Typeface[4];
@@ -64,7 +61,7 @@ public class OverlayService extends Service {
     private boolean pinching = false;
     private float pinchStartDist = 0f, pinchStartScale = 1.0f;
 
-    private int edgeMode = 0; // só 2=direita, 4=base
+    private int edgeMode = 0;
     private float edgeStartRawX = 0f, edgeStartRawY = 0f;
     private int edgeStartW = 0, edgeStartH = 0, edgeStartX = 0, edgeStartY = 0;
     private static final int EDGE_PX = 36;
@@ -128,8 +125,8 @@ public class OverlayService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         screenW = getResources().getDisplayMetrics().widthPixels;
         screenH = getResources().getDisplayMetrics().heightPixels;
-        minW = dp(180);
-        minH = dp(100);
+        minW = dp(160);
+        minH = dp(90);
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
 
         buildHud();
@@ -158,43 +155,56 @@ public class OverlayService extends Service {
         container.setBackgroundColor(hudBgColor);
         container.setClipChildren(true);
         container.setClipToPadding(true);
-        container.setPadding(dp(10), dp(8), dp(10), dp(8));
+        container.setPadding(dp(8), dp(6), dp(8), dp(6));
 
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        GridLayout topGrid = new GridLayout(this);
+        topGrid.setColumnCount(2);
+        topGrid.setRowCount(2);
+        topGrid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
+        topGrid.setUseDefaultMargins(false);
 
-        profileTopLeft = makeTimerView("5:000", profileColors[0], BASE_PROFILE_SP, 0);
-        profileTopRight = makeTimerView("5:000", profileColors[1], BASE_PROFILE_SP, 1);
-        profileMidRight = makeTimerView("5:000", profileColors[2], BASE_PROFILE_SP, 2);
+        profileTopLeft = makeTimerView("0:000", profileColors[0], 0);
+        profileTopRight = makeTimerView("0:000", profileColors[1], 1);
+        profileMidRight = makeTimerView("0:000", profileColors[2], 2);
 
-        tLeft = makeState(profileTopLeft, true, 5000L, "5:000", 0);
-        tTopRight = makeState(profileTopRight, true, 5000L, "5:000", 1);
-        tMidRight = makeState(profileMidRight, true, 5000L, "5:000", 2);
+        tLeft = makeState(profileTopLeft, true, 5000L, "0:000", 0);
+        tTopRight = makeState(profileTopRight, true, 5000L, "0:000", 1);
+        tMidRight = makeState(profileMidRight, true, 5000L, "0:000", 2);
 
-        LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setGravity(Gravity.END);
-        rightCol.addView(profileTopRight);
-        rightCol.addView(profileMidRight);
+        GridLayout.LayoutParams lpLeft = new GridLayout.LayoutParams(
+                GridLayout.spec(0, 1, 1f), GridLayout.spec(0, 1, 1f));
+        lpLeft.width = 0;
+        lpLeft.height = 0;
+        lpLeft.setGravity(Gravity.CENTER);
 
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        leftLp.weight = 1f;
-        topRow.addView(profileTopLeft, leftLp);
-        topRow.addView(rightCol, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        container.addView(topRow);
+        GridLayout.LayoutParams lpTopRight = new GridLayout.LayoutParams(
+                GridLayout.spec(0, 1, 1f), GridLayout.spec(1, 1, 1f));
+        lpTopRight.width = 0;
+        lpTopRight.height = 0;
+        lpTopRight.setGravity(Gravity.CENTER);
 
-        mainTimer = makeTimerView("0:00:000", profileColors[3], BASE_MAIN_SP, 3);
+        GridLayout.LayoutParams lpMidRight = new GridLayout.LayoutParams(
+                GridLayout.spec(1, 1, 1f), GridLayout.spec(1, 1, 1f));
+        lpMidRight.width = 0;
+        lpMidRight.height = 0;
+        lpMidRight.setGravity(Gravity.CENTER);
+
+        topGrid.addView(profileTopLeft, lpLeft);
+        topGrid.addView(profileTopRight, lpTopRight);
+        topGrid.addView(profileMidRight, lpMidRight);
+
+        container.addView(topGrid, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.42f));
+
+        mainTimer = makeTimerView("0:00:000", profileColors[3], 3);
         tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
-        container.addView(mainTimer);
+        LinearLayout.LayoutParams mainLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f);
+        container.addView(mainTimer, mainLp);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setGravity(Gravity.CENTER);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
         btnSettings = makeFlatButton("settings");
         btnStartAll = makeFlatButton("start all");
@@ -212,7 +222,9 @@ public class OverlayService extends Service {
         btnRow.addView(btnStartAll, btnLp);
         btnRow.addView(btnStopAll, btnLp);
         btnRow.addView(btnResetAll, btnLp);
-        container.addView(btnRow);
+
+        container.addView(btnRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
 
         int initialW = dp(BASE_W_DP);
         int initialH = dp(BASE_H_DP);
@@ -307,7 +319,6 @@ public class OverlayService extends Service {
         container.post(this::applyAutoSizeConfig);
     }
 
-    // Só direita (2) e base (4) redimensionam; x/y ficam fixos
     private int detectEdge(View v, MotionEvent e) {
         float x = e.getX(), y = e.getY();
         int w = v.getWidth(), h = v.getHeight();
@@ -344,13 +355,11 @@ public class OverlayService extends Service {
         wm.updateViewLayout(container, params);
     }
 
-    // AutoSizeText: o Android comprime o texto automaticamente pra caber na caixa,
-    // então nada é cortado nem encosta nas bordas.
     private void applyAutoSizeConfig() {
         if (profileTopLeft == null) return;
 
-        int padH = Math.max(dp(4), Math.round(dp(10) * clamp(sizeScale, 0.5f, 1.5f)));
-        int padV = Math.max(dp(3), Math.round(dp(8) * clamp(sizeScale, 0.5f, 1.5f)));
+        int padH = Math.max(dp(4), Math.round(dp(8) * clamp(sizeScale, 0.5f, 1.5f)));
+        int padV = Math.max(dp(3), Math.round(dp(6) * clamp(sizeScale, 0.5f, 1.5f)));
         container.setPadding(padH, padV, padH, padV);
 
         configureAutoSize(profileTopLeft);
@@ -358,7 +367,7 @@ public class OverlayService extends Service {
         configureAutoSize(profileMidRight);
         configureAutoSize(mainTimer);
 
-        float btnSp = 14f * Math.max(0.6f, sizeScale);
+        float btnSp = 12f * Math.max(0.65f, sizeScale);
         btnSettings.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         btnStartAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         btnStopAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
@@ -367,9 +376,11 @@ public class OverlayService extends Service {
 
     private void configureAutoSize(TextView tv) {
         tv.setAutoSizeTextTypeUniformWithConfiguration(
-                6, 120, 1, TypedValue.COMPLEX_UNIT_SP);
+                4, 120, 1, TypedValue.COMPLEX_UNIT_SP);
         tv.setIncludeFontPadding(false);
         tv.setSingleLine(true);
+        tv.setEllipsize(null);
+        tv.setHorizontallyScrolling(false);
     }
 
     private void clampPosition() {
@@ -379,18 +390,22 @@ public class OverlayService extends Service {
         params.y = clampInt(params.y, 0, Math.max(0, screenH - h));
     }
 
-    private TextView makeTimerView(String initial, int color, float spSize, int profileIndex) {
+    private TextView makeTimerView(String initial, int color, int profileIndex) {
         TextView tv = new TextView(this);
         tv.setText(initial);
         tv.setTextColor(color);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         tv.setTypeface(profileFonts[profileIndex]);
+        tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
         tv.setMaxLines(1);
         tv.setIncludeFontPadding(false);
-        tv.setPadding(dp(2), 0, dp(2), 0);
+        tv.setPadding(dp(2), dp(2), dp(2), dp(2));
         tv.setClickable(true);
         tv.setFocusable(true);
+        tv.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         return tv;
     }
 
@@ -513,7 +528,6 @@ public class OverlayService extends Service {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         box.addView(title);
 
-        // paleta rápida
         int[] palette = {
                 Color.WHITE, Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"),
                 Color.parseColor("#D91AFF"), Color.parseColor("#22FF22"), Color.parseColor("#E8202A")
@@ -535,9 +549,7 @@ public class OverlayService extends Service {
         }
         box.addView(row);
 
-        // RGB sliders para qualquer cor
         final int[] rgb = {Color.red(profileColors[profileIndex]), Color.green(profileColors[profileIndex]), Color.blue(profileColors[profileIndex])};
-        SeekBar[] bars = new SeekBar[3];
         for (int i = 0; i < 3; i++) {
             final int ch = i;
             SeekBar sb = new SeekBar(this);
@@ -552,7 +564,6 @@ public class OverlayService extends Service {
                 @Override public void onStopTrackingTouch(SeekBar s) {}
             });
             box.addView(sb);
-            bars[i] = sb;
         }
 
         activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -565,10 +576,8 @@ public class OverlayService extends Service {
         if (menuThemeMode == 1) return true;
         if (menuThemeMode == 2) return false;
         if (menuThemeMode == 3) {
-            // determina pelo brilho do fundo custom
             return (Color.red(menuCustomBg) + Color.green(menuCustomBg) + Color.blue(menuCustomBg)) < 380;
         }
-        // system: se o tema noturno do Android estiver ativo
         int night = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         return night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
@@ -686,12 +695,13 @@ public class OverlayService extends Service {
         Button b = new Button(this);
         b.setText(text);
         b.setTextColor(Color.parseColor("#E6E6E6"));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setSingleLine(true);
         b.setIncludeFontPadding(false);
+        b.setPadding(dp(2), 0, dp(2), 0);
 
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(Color.parseColor("#22FFFFFF")));
@@ -796,7 +806,6 @@ public class OverlayService extends Service {
         }
         box.addView(row);
 
-        // RGB custom para qualquer cor
         final int[] rgb = {Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor)};
         for (int i = 0; i < 3; i++) {
             final int ch = i;
@@ -815,7 +824,6 @@ public class OverlayService extends Service {
             box.addView(sb);
         }
 
-        // alpha
         SeekBar alpha = new SeekBar(this);
         alpha.setMax(255);
         alpha.setProgress(Color.alpha(hudBgColor));
