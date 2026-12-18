@@ -1,4 +1,3 @@
-// language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -46,17 +45,21 @@ public class OverlayService extends Service {
     private float sizeScale = 1.0f;
 
     private static final float BASE_PROFILE_SP = 44f;
-    private static final float BASE_MAIN_SP = 76f;
+    private static final float BASE_MAIN_SP = 64f;
+    private static final int BASE_W_DP = 320;
+    private static final int BASE_H_DP = 170;
 
     private final Typeface[] profileFonts = new Typeface[4];
     private final int[] profileFontId = {0, 0, 0, 0};
 
     private boolean pinching = false;
     private float pinchStartDist = 0f, pinchStartScale = 1.0f;
+
+    // só direita (2) e base (4) redimensionam
     private int edgeMode = 0;
     private float edgeStartRawX = 0f, edgeStartRawY = 0f;
     private int edgeStartW = 0, edgeStartH = 0, edgeStartX = 0, edgeStartY = 0;
-    private static final int EDGE_PX = 32;
+    private static final int EDGE_PX = 36;
 
     private static class TimerState {
         TextView view;
@@ -118,7 +121,7 @@ public class OverlayService extends Service {
         screenW = getResources().getDisplayMetrics().widthPixels;
         screenH = getResources().getDisplayMetrics().heightPixels;
         minW = dp(220);
-        minH = dp(140);
+        minH = dp(110);
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
 
         buildHud();
@@ -145,7 +148,6 @@ public class OverlayService extends Service {
         container.setOrientation(LinearLayout.VERTICAL);
         container.setGravity(Gravity.CENTER_HORIZONTAL);
         container.setBackgroundColor(hudBgColor);
-        container.setPadding(dp(12), dp(10), dp(12), dp(10));
         container.setClipChildren(true);
         container.setClipToPadding(true);
 
@@ -178,7 +180,6 @@ public class OverlayService extends Service {
         container.addView(topRow);
 
         mainTimer = makeTimerView("0:00:000", "#FFFFFF", BASE_MAIN_SP, 3);
-        mainTimer.setPadding(0, dp(4), 0, dp(4));
         tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
         container.addView(mainTimer);
 
@@ -204,7 +205,8 @@ public class OverlayService extends Service {
         btnRow.addView(btnResetAll, btnLp);
         container.addView(btnRow);
 
-        int initialW = Math.min(Math.max(dp(260), (int) (screenW * 0.72f)), dp(360));
+        int initialW = dp(BASE_W_DP);
+        int initialH = dp(BASE_H_DP);
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -212,14 +214,14 @@ public class OverlayService extends Service {
 
         params = new WindowManager.LayoutParams(
                 initialW,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                initialH,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
         params.x = Math.max(0, (screenW - initialW) / 2);
-        params.y = Math.max(dp(40), (int) (screenH * 0.18f));
+        params.y = Math.max(dp(40), (int) (screenH * 0.15f));
 
         container.setOnTouchListener(new View.OnTouchListener() {
             private int ix, iy;
@@ -230,6 +232,7 @@ public class OverlayService extends Service {
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
 
+                // PINÇA: redimensiona mantendo o canto superior esquerdo fixo
                 if (e.getPointerCount() == 2) {
                     if (action == MotionEvent.ACTION_POINTER_DOWN) {
                         pinching = true;
@@ -240,8 +243,8 @@ public class OverlayService extends Service {
                         float d = dist(e);
                         if (pinchStartDist > 1f) {
                             float factor = d / pinchStartDist;
-                            float newScale = clamp(pinchStartScale * factor, 0.55f, 1.6f);
-                            applyWindowSizeFromScale(newScale);
+                            float newScale = clamp(pinchStartScale * factor, 0.5f, 1.8f);
+                            applyCornerSize(newScale);
                         }
                         return true;
                     } else if (action == MotionEvent.ACTION_POINTER_UP) {
@@ -259,8 +262,8 @@ public class OverlayService extends Service {
                         if (edgeMode != 0) {
                             edgeStartRawX = e.getRawX();
                             edgeStartRawY = e.getRawY();
-                            edgeStartW = currentW(v);
-                            edgeStartH = currentH(v);
+                            edgeStartW = params.width > 0 ? params.width : v.getWidth();
+                            edgeStartH = params.height > 0 ? params.height : v.getHeight();
                             edgeStartX = params.x;
                             edgeStartY = params.y;
                             return true;
@@ -268,7 +271,7 @@ public class OverlayService extends Service {
                         return false;
                     case MotionEvent.ACTION_MOVE: {
                         if (edgeMode != 0) {
-                            handleEdgeResize(v, e);
+                            handleEdgeResize(e);
                             return true;
                         }
                         float dx = e.getRawX() - tx;
@@ -293,15 +296,105 @@ public class OverlayService extends Service {
         });
 
         wm.addView(container, params);
+        container.post(this::updateUiScale);
+    }
+
+    // Só DIREITA (2) e BASE (4) redimensionam. ESQUERDA e TOPO retornam 0.
+    private int detectEdge(View v, MotionEvent e) {
+        float x = e.getX(), y = e.getY();
+        int w = v.getWidth(), h = v.getHeight();
+        if (x >= w - EDGE_PX && x > EDGE_PX) return 2;
+        if (y >= h - EDGE_PX && y > EDGE_PX) return 4;
+        return 0;
+    }
+
+    private void handleEdgeResize(MotionEvent e) {
+        int dx = (int) (e.getRawX() - edgeStartRawX);
+        int dy = (int) (e.getRawY() - edgeStartRawY);
+
+        int w = edgeStartW;
+        int h = edgeStartH;
+        int x = edgeStartX;
+        int y = edgeStartY;
+
+        if (edgeMode == 2) {
+            w = Math.max(minW, Math.min(screenW - x, edgeStartW + dx));
+        } else if (edgeMode == 4) {
+            h = Math.max(minH, Math.min(screenH - y, edgeStartH + dy));
+        }
+
+        params.x = x;
+        params.y = y;
+        params.width = w;
+        params.height = h;
+
+        sizeScale = clamp(w / (float) dp(BASE_W_DP), 0.5f, 1.8f);
+        updateUiScale();
+        wm.updateViewLayout(container, params);
+    }
+
+    private void applyCornerSize(float newScale) {
+        sizeScale = clamp(newScale, 0.5f, 1.8f);
+        int newW = Math.max(minW, Math.min(screenW - params.x, Math.round(dp(BASE_W_DP) * sizeScale)));
+        int newH = Math.max(minH, Math.min(screenH - params.y, Math.round(dp(BASE_H_DP) * sizeScale)));
+        params.width = newW;
+        params.height = newH;
+        updateUiScale();
+        wm.updateViewLayout(container, params);
+    }
+
+    private void updateUiScale() {
+        if (container == null || mainTimer == null) return;
+
+        float w = params.width > 0 ? params.width : container.getWidth();
+        float h = params.height > 0 ? params.height : container.getHeight();
+        if (w <= 0) w = dp(BASE_W_DP);
+        if (h <= 0) h = dp(BASE_H_DP);
+
+        // escala proporcional à largura e altura da janela
+        float scaleW = w / (float) dp(BASE_W_DP);
+        float scaleH = h / (float) dp(BASE_H_DP);
+        sizeScale = clamp(Math.min(scaleW, scaleH), 0.45f, 1.8f);
+
+        int padH = Math.max(dp(4), Math.round(dp(10) * sizeScale));
+        int padV = Math.max(dp(3), Math.round(dp(8) * sizeScale));
+        container.setPadding(padH, padV, padH, padV);
+
+        profileTopLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
+        profileTopRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
+        profileMidRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
+        mainTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_MAIN_SP * sizeScale);
+
+        float btnSp = 14f * Math.max(0.65f, sizeScale);
+        btnSettings.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
+        btnStartAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
+        btnStopAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
+        btnResetAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
+
+        int btnPadH = Math.max(dp(2), Math.round(dp(6) * sizeScale));
+        int btnPadV = Math.max(dp(1), Math.round(dp(2) * sizeScale));
+        btnSettings.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
+        btnStartAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
+        btnStopAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
+        btnResetAll.setPadding(btnPadH, btnPadV, btnPadH, btnPadV);
+    }
+
+    private void clampPosition() {
+        int w = (params.width <= 0) ? container.getWidth() : params.width;
+        int h = (params.height <= 0) ? container.getHeight() : params.height;
+        params.x = clampInt(params.x, 0, Math.max(0, screenW - w));
+        params.y = clampInt(params.y, 0, Math.max(0, screenH - h));
     }
 
     private TextView makeTimerView(String initial, String colorHex, float spSize, int profileIndex) {
         TextView tv = new TextView(this);
         tv.setText(initial);
         tv.setTextColor(Color.parseColor(colorHex));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize * sizeScale);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize);
         tv.setTypeface(profileFonts[profileIndex]);
         tv.setSingleLine(true);
+        tv.setMaxLines(1);
+        tv.setIncludeFontPadding(false);
         tv.setClickable(true);
         tv.setFocusable(true);
         return tv;
@@ -327,6 +420,7 @@ public class OverlayService extends Service {
             case 2: profileMidRight.setTypeface(tf); break;
             case 3: mainTimer.setTypeface(tf); break;
         }
+        updateUiScale();
     }
 
     private void showProfileFontMenu(View anchor) {
@@ -360,20 +454,16 @@ public class OverlayService extends Service {
             applyFontToProfile(profileIndex, Typeface.DEFAULT_BOLD, 0);
             activePopup.dismiss();
         });
-
         addMenuItem(menu, "Monospace", profileFontId[profileIndex] == 1, v -> {
             applyFontToProfile(profileIndex, Typeface.MONOSPACE, 1);
             activePopup.dismiss();
         });
-
         addMenuItem(menu, "Serif", profileFontId[profileIndex] == 2, v -> {
             applyFontToProfile(profileIndex, Typeface.SERIF, 2);
             activePopup.dismiss();
         });
-
         addMenuItem(menu, "Load .ttf/.otf...", profileFontId[profileIndex] == 3, v -> {
             activePopup.dismiss();
-            // delega para a MainActivity (Service não tem startActivityForResult)
             Intent launch = new Intent(this, MainActivity.class);
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             launch.putExtra("pickFontProfile", profileIndex);
@@ -384,90 +474,6 @@ public class OverlayService extends Service {
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
-    }
-
-    private int currentW(View v) { return (params.width <= 0) ? v.getWidth() : params.width; }
-    private int currentH(View v) { return (params.height <= 0) ? v.getHeight() : params.height; }
-
-    private int detectEdge(View v, MotionEvent e) {
-        float x = e.getX(), y = e.getY();
-        int w = v.getWidth(), h = v.getHeight();
-        if (x <= EDGE_PX && x < w - EDGE_PX) return 1;
-        if (x >= w - EDGE_PX && x > EDGE_PX) return 2;
-        if (y <= EDGE_PX && y < h - EDGE_PX) return 3;
-        if (y >= h - EDGE_PX && y > EDGE_PX) return 4;
-        return 0;
-    }
-
-    private void handleEdgeResize(View v, MotionEvent e) {
-        int dx = (int) (e.getRawX() - edgeStartRawX);
-        int dy = (int) (e.getRawY() - edgeStartRawY);
-        int w = edgeStartW, h = edgeStartH, x = edgeStartX, y = edgeStartY;
-
-        if (edgeMode == 1) {
-            int newW = Math.max(minW, Math.min(screenW, w - dx));
-            int delta = w - newW;
-            x = edgeStartX + delta; w = newW;
-        } else if (edgeMode == 2) {
-            w = Math.max(minW, Math.min(screenW - x, w + dx));
-        } else if (edgeMode == 3) {
-            int newH = Math.max(minH, Math.min(screenH, h - dy));
-            int delta = h - newH;
-            y = edgeStartY + delta; h = newH;
-        } else if (edgeMode == 4) {
-            h = Math.max(minH, Math.min(screenH - y, h + dy));
-        }
-
-        if (x < 0) { w += x; x = 0; }
-        if (y < 0) { h += y; y = 0; }
-        if (x + w > screenW) w = screenW - x;
-        if (y + h > screenH) h = screenH - y;
-
-        params.x = x; params.y = y; params.width = w; params.height = h;
-
-        float scaleFromW = clamp((float) w / dp(320), 0.5f, 1.5f);
-        if (Math.abs(scaleFromW - sizeScale) > 0.02f) {
-            sizeScale = scaleFromW;
-            applyTextScale();
-        }
-        wm.updateViewLayout(container, params);
-    }
-
-    private void applyWindowSizeFromScale(float newScale) {
-        sizeScale = newScale;
-        int baseW = dp(320), baseH = dp(190);
-        int newW = Math.max(minW, Math.min(screenW, (int) (baseW * newScale)));
-        int newH = Math.max(minH, Math.min(screenH, (int) (baseH * newScale)));
-
-        int cx = params.x + (params.width > 0 ? params.width : container.getWidth()) / 2;
-        int cy = params.y + (params.height > 0 ? params.height : container.getHeight()) / 2;
-        params.x = clampInt(cx - newW / 2, 0, Math.max(0, screenW - newW));
-        params.y = clampInt(cy - newH / 2, 0, Math.max(0, screenH - newH));
-        params.width = newW; params.height = newH;
-        applyTextScale();
-        wm.updateViewLayout(container, params);
-    }
-
-    private void applyTextScale() {
-        if (profileTopLeft == null) return;
-        profileTopLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        profileTopRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        profileMidRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_PROFILE_SP * sizeScale);
-        mainTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, BASE_MAIN_SP * sizeScale);
-        float btnSp = 16f * Math.max(0.7f, sizeScale);
-        if (btnSettings != null) {
-            btnSettings.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
-            btnStartAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
-            btnStopAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
-            btnResetAll.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
-        }
-    }
-
-    private void clampPosition() {
-        int w = (params.width <= 0) ? container.getWidth() : params.width;
-        int h = (params.height <= 0) ? container.getHeight() : params.height;
-        params.x = clampInt(params.x, 0, Math.max(0, screenW - w));
-        params.y = clampInt(params.y, 0, Math.max(0, screenH - h));
     }
 
     private float dist(MotionEvent e) {
@@ -530,11 +536,13 @@ public class OverlayService extends Service {
         Button b = new Button(this);
         b.setText(text);
         b.setTextColor(Color.parseColor("#E6E6E6"));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         b.setAllCaps(false);
-        b.setPadding(dp(8), dp(4), dp(8), dp(4));
-        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         b.setSingleLine(true);
+        b.setIncludeFontPadding(false);
+
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(Color.parseColor("#22FFFFFF")));
         bg.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
@@ -556,8 +564,8 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Size", false, v -> { activePopup.dismiss(); showSizeSubmenu(anchor); });
         addMenuItem(menu, "Custom Font (Profile)", false, v -> { activePopup.dismiss(); showProfileFontMenu(anchor); });
         addMenuItem(menu, "Reset Position", false, v -> {
-            params.x = Math.max(0, (screenW - currentW(container)) / 2);
-            params.y = Math.max(dp(40), (int) (screenH * 0.18f));
+            params.x = Math.max(0, (screenW - params.width) / 2);
+            params.y = Math.max(dp(40), (int) (screenH * 0.15f));
             clampPosition(); wm.updateViewLayout(container, params); activePopup.dismiss();
         });
         addMenuItem(menu, "Stop All", false, v -> { activePopup.dismiss(); stopAll(); });
@@ -576,11 +584,11 @@ public class OverlayService extends Service {
         menu.setBackgroundColor(isWhiteTheme ? Color.WHITE : Color.BLACK);
         menu.setMinimumWidth(dp(140));
         String[] labels = {"Tiny", "Small", "Default", "Large"};
-        float[] scales = {0.65f, 0.8f, 1.0f, 1.2f};
+        float[] scales = {0.65f, 0.8f, 1.0f, 1.3f};
         for (int i = 0; i < labels.length; i++) {
             final float sc = scales[i];
-            boolean selected = Math.abs(sizeScale - sc) < 0.03f;
-            addMenuItem(menu, labels[i], selected, v -> { applyWindowSizeFromScale(sc); activePopup.dismiss(); });
+            boolean selected = Math.abs(sizeScale - sc) < 0.04f;
+            addMenuItem(menu, labels[i], selected, v -> { applyCornerSize(sc); activePopup.dismiss(); });
         }
         activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
