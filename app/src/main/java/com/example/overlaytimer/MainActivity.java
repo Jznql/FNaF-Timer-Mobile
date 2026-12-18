@@ -1,4 +1,3 @@
-// language: Java, file: app/src/main/java/com/example/overlaytimer/MainActivity.java
 package com.example.overlaytimer;
 
 import android.app.Activity;
@@ -11,7 +10,12 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 
 public class MainActivity extends Activity {
-    @Override protected void onCreate(Bundle b) {
+
+    private static final int REQ_FONT = 5001;
+    private int pendingProfile = -1;
+
+    @Override
+    protected void onCreate(Bundle b) {
         super.onCreate(b);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -38,5 +42,41 @@ public class MainActivity extends Activity {
         Intent i = new Intent(this, OverlayService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
         else startService(i);
+    }
+
+    // chamado pelo OverlayService quando o usuário escolhe "Load .ttf/.otf..."
+    public void requestFontPick(int profileIndex) {
+        pendingProfile = profileIndex;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "font/ttf", "font/otf", "application/x-font-ttf",
+                "application/x-font-otf", "application/octet-stream"
+        });
+        i.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_FONT);
+        } catch (Exception ex) {
+            Intent i2 = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i2.addCategory(Intent.CATEGORY_OPENABLE);
+            i2.setType("*/*");
+            i2.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(i2, REQ_FONT);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FONT && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            Intent i = new Intent(this, OverlayService.class);
+            i.setAction("com.example.overlaytimer.ACTION_FONT_PICKED");
+            i.putExtra("profile", pendingProfile);
+            i.putExtra("uri", uri.toString());
+            startService(i);
+            pendingProfile = -1;
+        }
     }
 }
