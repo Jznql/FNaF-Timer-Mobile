@@ -50,7 +50,11 @@ public class MainActivity extends Activity {
 
         Button stop = new Button(this);
         stop.setText("Parar overlay");
-        stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
+        stop.setOnClickListener(v -> {
+            Intent i = new Intent(this, OverlayService.class);
+            i.setAction("com.example.overlaytimer.ACTION_STOP_OVERLAY");
+            startService(i);
+        });
 
         root.addView(start);
         root.addView(stop);
@@ -59,6 +63,7 @@ public class MainActivity extends Activity {
 
     private void startOverlay() {
         Intent i = new Intent(this, OverlayService.class);
+        i.setAction("com.example.overlaytimer.ACTION_START_OVERLAY");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
         else startService(i);
     }
