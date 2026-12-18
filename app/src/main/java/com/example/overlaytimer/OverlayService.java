@@ -27,6 +27,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -34,6 +35,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.SeekBar;
@@ -49,6 +51,8 @@ public class OverlayService extends Service {
     private static final String K_MENU_MODE = "menu_mode";
     private static final String K_SINGLE_MODE = "single_mode";
     private static final String K_HUD_USE_IMAGE = "hud_use_image";
+    private static final String K_MENU_SIZE = "menu_size";
+    private static final String K_MOVE_MODE = "move_mode";
 
     private static final String K_SHARP = "img_sharp";
     private static final String K_GAMMA = "img_gamma";
@@ -67,6 +71,8 @@ public class OverlayService extends Service {
     private Button singleBtnSettings, singleBtnStart, singleBtnStop, singleBtnReset;
 
     private boolean singleMode = false;
+    private boolean moveMode = false;
+    private float menuSizeScale = 1.0f;
 
     private int menuThemeMode = 1;
     private int menuCustomBg = Color.BLACK;
@@ -118,7 +124,7 @@ public class OverlayService extends Service {
     private int edgeMode = 0;
     private float edgeStartRawX = 0f, edgeStartRawY = 0f;
     private int edgeStartW = 0, edgeStartH = 0, edgeStartX = 0, edgeStartY = 0;
-    private static final int EDGE_PX = 32;
+    private static final int EDGE_PX = 24;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean dragging = false;
@@ -187,6 +193,8 @@ public class OverlayService extends Service {
         menuThemeMode = p.getInt(K_MENU_MODE, 1);
         singleMode = p.getBoolean(K_SINGLE_MODE, false);
         hudUseImage = p.getBoolean(K_HUD_USE_IMAGE, false);
+        menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.5f, 35.0f);
+        moveMode = p.getBoolean(K_MOVE_MODE, false);
 
         imgSharp = p.getFloat(K_SHARP, 0.0f);
         imgGamma = p.getFloat(K_GAMMA, 1.0f);
@@ -234,6 +242,8 @@ public class OverlayService extends Service {
         e.putInt(K_MENU_MODE, menuThemeMode);
         e.putBoolean(K_SINGLE_MODE, singleMode);
         e.putBoolean(K_HUD_USE_IMAGE, hudUseImage);
+        e.putFloat(K_MENU_SIZE, menuSizeScale);
+        e.putBoolean(K_MOVE_MODE, moveMode);
         e.putFloat(K_SHARP, imgSharp);
         e.putFloat(K_GAMMA, imgGamma);
         e.putFloat(K_SAT, imgSat);
@@ -594,7 +604,7 @@ public class OverlayService extends Service {
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
 
-                if (e.getPointerCount() == 2) {
+                if (e.getPointerCount() == 2 && !moveMode) {
                     if (action == MotionEvent.ACTION_POINTER_DOWN) {
                         pinching = true;
                         pinchStartDist = dist(e);
@@ -619,6 +629,9 @@ public class OverlayService extends Service {
                         ix = params.x; iy = params.y;
                         tx = e.getRawX(); ty = e.getRawY();
                         dragging = false;
+                        if (moveMode) {
+                            return true;
+                        }
                         edgeMode = detectEdge(v, e);
                         if (edgeMode != 0) {
                             edgeStartRawX = e.getRawX();
@@ -635,13 +648,20 @@ public class OverlayService extends Service {
                         }
                         return false;
                     case MotionEvent.ACTION_MOVE: {
+                        if (moveMode) {
+                            params.x = ix + (int) (e.getRawX() - tx);
+                            params.y = iy + (int) (e.getRawY() - ty);
+                            clampPosition();
+                            wm.updateViewLayout(container, params);
+                            return true;
+                        }
                         if (edgeMode != 0) {
                             handleEdgeResize(e);
                             return true;
                         }
                         float dx = e.getRawX() - tx;
                         float dy = e.getRawY() - ty;
-                        if (dx * dx + dy * dy > 16 * 16) {
+                        if (dx * dx + dy * dy > 20 * 20) {
                             dragging = true;
                             handler.removeCallbacks(longPressRunnable);
                             params.x = ix + (int) dx;
@@ -658,7 +678,7 @@ public class OverlayService extends Service {
                         edgeMode = 0;
                         break;
                 }
-                return false;
+                return moveMode;
             }
         });
 
@@ -974,6 +994,31 @@ public class OverlayService extends Service {
         }
     }
 
+    private void dismissPopupOnOutsideTouch(PopupWindow pw, View anchor) {
+        pw.setOutsideTouchable(true);
+        pw.setFocusable(true);
+        pw.setTouchInterceptor((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_OUTSIDE ||
+                    event.getAction() == MotionEvent.ACTION_DOWN) {
+                pw.dismiss();
+                if (moveMode) {
+                    setMoveMode(false);
+                }
+                return false;
+            }
+            return false;
+        });
+    }
+
+    private void setMoveMode(boolean enable) {
+        moveMode = enable;
+        savePrefs();
+        if (!enable) {
+            clampPosition();
+            wm.updateViewLayout(container, params);
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void showSettingsMenu(View anchor) {
         if (activePopup != null && activePopup.isShowing()) { activePopup.dismiss(); return; }
@@ -993,6 +1038,11 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Background color", false, v -> { activePopup.dismiss(); showBgColorPicker(anchor); });
         addMenuItem(menu, "Timer colors", false, v -> { activePopup.dismiss(); showTimerThemeMenu(anchor); });
         addMenuItem(menu, "Custom Font", false, v -> { activePopup.dismiss(); showFontPickTargetMenu(anchor); });
+        addMenuItem(menu, "Size menu", false, v -> { activePopup.dismiss(); showMenuSizeMenu(anchor); });
+        addMenuItem(menu, moveMode ? "Move mode: ON (toque fora p/ sair)" : "Move mode: OFF", moveMode, v -> {
+            setMoveMode(!moveMode);
+            activePopup.dismiss();
+        });
         addMenuItem(menu, "Reset Position", false, v -> {
             params.x = Math.max(0, (screenW - params.width) / 2);
             params.y = Math.max(dp(40), (int) (screenH * 0.15f));
@@ -1013,6 +1063,81 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(menu, dp(200), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showMenuSizeMenu(View anchor) {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(menu);
+        menu.setMinimumWidth(dp(220));
+
+        addMenuItem(menu, "Default (1x)", Math.abs(menuSizeScale - 1.0f) < 0.05f, v -> {
+            menuSizeScale = 1.0f;
+            savePrefs();
+            activePopup.dismiss();
+        });
+        addMenuItem(menu, "Compact (0.8x)", Math.abs(menuSizeScale - 0.8f) < 0.05f, v -> {
+            menuSizeScale = 0.8f;
+            savePrefs();
+            activePopup.dismiss();
+        });
+        addMenuItem(menu, "Large (2x)", Math.abs(menuSizeScale - 2.0f) < 0.05f, v -> {
+            menuSizeScale = 2.0f;
+            savePrefs();
+            activePopup.dismiss();
+        });
+        addMenuItem(menu, "Personalizado...", false, v -> {
+            activePopup.dismiss();
+            showCustomMenuSizeInput(anchor);
+        });
+
+        activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showCustomMenuSizeInput(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView lbl = new TextView(this);
+        lbl.setText("Tamanho do menu (0.5x a 35x):");
+        lbl.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        box.addView(lbl);
+
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format("%.2f", menuSizeScale));
+        et.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        box.addView(et);
+
+        TextView btnApply = new TextView(this);
+        btnApply.setText("Aplicar");
+        btnApply.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnApply.setGravity(Gravity.CENTER);
+        btnApply.setBackgroundColor(HIGHLIGHT_BLUE);
+        btnApply.setTextColor(Color.WHITE);
+        btnApply.setOnClickListener(v -> {
+            try {
+                float val = Float.parseFloat(et.getText().toString().replace(",", "."));
+                menuSizeScale = clamp(val, 0.5f, 35.0f);
+                savePrefs();
+            } catch (Throwable ignored) {}
+            activePopup.dismiss();
+        });
+        box.addView(btnApply);
+
+        activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1057,6 +1182,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1078,6 +1204,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(menu, dp(210), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1116,6 +1243,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1203,6 +1331,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1256,6 +1385,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1301,6 +1431,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(menu, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1348,6 +1479,7 @@ public class OverlayService extends Service {
         activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
+        dismissPopupOnOutsideTouch(activePopup, anchor);
         activePopup.showAsDropDown(anchor, 0, 0);
     }
 
@@ -1391,7 +1523,7 @@ public class OverlayService extends Service {
     private void addMenuItem(LinearLayout parent, String label, boolean selected, View.OnClickListener onClick) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * menuSizeScale);
         tv.setPadding(dp(14), dp(10), dp(14), dp(10));
         tv.setSingleLine(true);
         tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
