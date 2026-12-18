@@ -49,7 +49,7 @@ public class OverlayService extends Service {
     private static final String K_HUD_COLOR = "hud_color";
     private static final String K_MENU_COLOR = "menu_color";
     private static final String K_MENU_MODE = "menu_mode";
-    private static final String K_SINGLE_MODE = "single_mode";
+    private static final String K_PROFILE = "active_profile";
     private static final String K_HUD_USE_IMAGE = "hud_use_image";
     private static final String K_MENU_SIZE = "menu_size";
     private static final String K_MOVE_MODE = "move_mode";
@@ -64,19 +64,23 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams params;
 
     private LinearLayout multiLayout;
-    private LinearLayout singleLayout;
+    private LinearLayout profileFnafLayout;
+    private LinearLayout profileDefaultLayout;
 
-    private TextView profileTopLeft, profileTopRight, profileMidRight, mainTimer, singleTimer;
+    private TextView profileTopLeft, profileTopRight, profileMidRight, mainTimer;
+    private TextView fnafMain, fnafSubLeft, fnafSubRight, fnafRta;
+    private TextView defaultTimer;
     private Button btnSettings, btnStartAll, btnStopAll, btnResetAll;
-    private Button singleBtnSettings, singleBtnStart, singleBtnStop, singleBtnReset;
+    private Button fnafBtnSettings, fnafBtnStart, fnafBtnStop, fnafBtnReset;
+    private Button defBtnSettings, defBtnStart, defBtnStop, defBtnReset;
 
-    private boolean singleMode = false;
+    private int activeProfile = 0;
     private boolean moveMode = false;
     private float menuSizeScale = 1.0f;
 
     private int menuThemeMode = 1;
     private int menuCustomBg = Color.BLACK;
-    private int hudBgColor = Color.BLACK;
+    private int hudBgColor = Color.parseColor("#1C031C");
     private boolean hudUseImage = false;
     private Bitmap menuBgBitmap = null;
     private Bitmap hudBgBitmapRaw = null;
@@ -94,7 +98,7 @@ public class OverlayService extends Service {
     private int minW, minH;
     private float sizeScale = 1.0f;
     private static final int BASE_W_DP = 280;
-    private static final int BASE_H_DP = 180;
+    private static final int BASE_H_DP = 190;
 
     private final Typeface[] profileFonts = new Typeface[4];
     private final int[] profileFontId = {0, 0, 0, 0};
@@ -113,8 +117,11 @@ public class OverlayService extends Service {
             Color.WHITE
     };
 
-    private int singleRunColor = Color.parseColor("#22FF22");
-    private int singlePauseColor = Color.parseColor("#22FF22");
+    private int fnafRunColor = Color.parseColor("#22FF22");
+    private int fnafPauseColor = Color.parseColor("#22FF22");
+    private int defaultRunColor = Color.parseColor("#22FF22");
+    private int defaultPauseColor = Color.parseColor("#22FF22");
+
     private Typeface singleFont = Typeface.DEFAULT_BOLD;
     private String singleFontUri = null;
 
@@ -147,7 +154,9 @@ public class OverlayService extends Service {
         boolean countdown = false;
         long countdownFrom = 0L;
         String idleText;
-        int profileIndex = 0;
+        int colorIndex = 0;
+        boolean isFnafMain = false;
+        boolean isDefaultMain = false;
 
         long currentMs() {
             if (!running) return accumulated;
@@ -164,19 +173,30 @@ public class OverlayService extends Service {
         }
     }
 
-    private TimerState tLeft, tTopRight, tMidRight, tMain, tSingle;
+    private TimerState tLeft, tTopRight, tMidRight, tMain;
+    private TimerState tFnafMain, tFnafSubLeft, tFnafSubRight;
+    private TimerState tDefault;
 
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
             if (container == null) return;
-            if (!singleMode) {
+            if (activeProfile == 0) {
                 updateTimerView(tLeft, true);
                 updateTimerView(tTopRight, true);
                 updateTimerView(tMidRight, true);
                 updateTimerView(tMain, false);
+            } else if (activeProfile == 1) {
+                updateTimerView(tFnafMain, true);
+                updateTimerView(tFnafSubLeft, true);
+                updateTimerView(tFnafSubRight, true);
+                if (fnafRta != null) {
+                    int sec = (int) ((SystemClock.elapsedRealtime() / 1000) % 60);
+                    int min = (int) ((SystemClock.elapsedRealtime() / 60000) % 60);
+                    fnafRta.setText(String.format("0:%02d | 0:%02d", min, sec));
+                }
             } else {
-                updateSingleView();
+                updateTimerView(tDefault, false);
             }
             container.postDelayed(this, 33);
         }
@@ -188,10 +208,10 @@ public class OverlayService extends Service {
 
     private void loadPrefs() {
         SharedPreferences p = prefs();
-        hudBgColor = p.getInt(K_HUD_COLOR, Color.BLACK);
+        hudBgColor = p.getInt(K_HUD_COLOR, Color.parseColor("#1C031C"));
         menuCustomBg = p.getInt(K_MENU_COLOR, Color.BLACK);
         menuThemeMode = p.getInt(K_MENU_MODE, 1);
-        singleMode = p.getBoolean(K_SINGLE_MODE, false);
+        activeProfile = p.getInt(K_PROFILE, 0);
         hudUseImage = p.getBoolean(K_HUD_USE_IMAGE, false);
         menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.5f, 35.0f);
         moveMode = p.getBoolean(K_MOVE_MODE, false);
@@ -201,8 +221,10 @@ public class OverlayService extends Service {
         imgSat = p.getFloat(K_SAT, 1.0f);
         imgAlpha = p.getFloat(K_ALPHA, 1.0f);
 
-        singleRunColor = p.getInt("single_run_color", Color.parseColor("#22FF22"));
-        singlePauseColor = p.getInt("single_pause_color", Color.parseColor("#22FF22"));
+        fnafRunColor = p.getInt("fnaf_run_color", Color.parseColor("#22FF22"));
+        fnafPauseColor = p.getInt("fnaf_pause_color", Color.parseColor("#22FF22"));
+        defaultRunColor = p.getInt("default_run_color", Color.parseColor("#22FF22"));
+        defaultPauseColor = p.getInt("default_pause_color", Color.parseColor("#22FF22"));
         singleFontUri = p.getString("single_font_uri", null);
         singleFont = singleFontUri != null ? FontHelper.loadTypeface(this, Uri.parse(singleFontUri)) : Typeface.DEFAULT_BOLD;
         if (singleFont == null) singleFont = Typeface.DEFAULT_BOLD;
@@ -240,7 +262,7 @@ public class OverlayService extends Service {
         e.putInt(K_HUD_COLOR, hudBgColor);
         e.putInt(K_MENU_COLOR, menuCustomBg);
         e.putInt(K_MENU_MODE, menuThemeMode);
-        e.putBoolean(K_SINGLE_MODE, singleMode);
+        e.putInt(K_PROFILE, activeProfile);
         e.putBoolean(K_HUD_USE_IMAGE, hudUseImage);
         e.putFloat(K_MENU_SIZE, menuSizeScale);
         e.putBoolean(K_MOVE_MODE, moveMode);
@@ -249,8 +271,10 @@ public class OverlayService extends Service {
         e.putFloat(K_SAT, imgSat);
         e.putFloat(K_ALPHA, imgAlpha);
 
-        e.putInt("single_run_color", singleRunColor);
-        e.putInt("single_pause_color", singlePauseColor);
+        e.putInt("fnaf_run_color", fnafRunColor);
+        e.putInt("fnaf_pause_color", fnafPauseColor);
+        e.putInt("default_run_color", defaultRunColor);
+        e.putInt("default_pause_color", defaultPauseColor);
         e.putString("single_font_uri", singleFontUri);
 
         for (int i = 0; i < 4; i++) {
@@ -281,12 +305,13 @@ public class OverlayService extends Service {
                         if (profile == 0) {
                             singleFont = tf;
                             singleFontUri = uriStr;
-                            singleTimer.setTypeface(tf);
+                            defaultTimer.setTypeface(tf);
                         } else if (profile == 1) {
                             profileFonts[0] = tf;
                             profileFontUri[0] = uriStr;
                             profileFontId[0] = 3;
                             profileTopLeft.setTypeface(tf);
+                            fnafSubLeft.setTypeface(tf);
                         } else if (profile == 2) {
                             profileFonts[1] = tf;
                             profileFontUri[1] = uriStr;
@@ -297,11 +322,13 @@ public class OverlayService extends Service {
                             profileFontUri[2] = uriStr;
                             profileFontId[2] = 3;
                             profileMidRight.setTypeface(tf);
+                            fnafSubRight.setTypeface(tf);
                         } else if (profile == 4) {
                             profileFonts[3] = tf;
                             profileFontUri[3] = uriStr;
                             profileFontId[3] = 3;
                             mainTimer.setTypeface(tf);
+                            fnafMain.setTypeface(tf);
                         } else if (profile == 5) {
                             for (int i = 0; i < 4; i++) {
                                 profileFonts[i] = tf;
@@ -467,116 +494,13 @@ public class OverlayService extends Service {
         container.setPadding(dp(4), dp(3), dp(4), dp(3));
         container.setWeightSum(1f);
 
-        multiLayout = new LinearLayout(this);
-        multiLayout.setOrientation(LinearLayout.VERTICAL);
-        multiLayout.setGravity(Gravity.CENTER_HORIZONTAL);
-        multiLayout.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT));
-
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        profileTopLeft = makeTimerView("5:000", profilePauseColors[0], 0);
-        profileTopRight = makeTimerView("5:000", profilePauseColors[1], 1);
-        profileMidRight = makeTimerView("5:000", profilePauseColors[2], 2);
-
-        tLeft = makeState(profileTopLeft, true, 5000L, "5:000", 0);
-        tTopRight = makeState(profileTopRight, true, 5000L, "5:000", 1);
-        tMidRight = makeState(profileMidRight, true, 5000L, "5:000", 2);
-
-        LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setGravity(Gravity.END);
-        rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        rightCol.addView(profileTopRight, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        rightCol.addView(profileMidRight, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        topRow.addView(profileTopLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        topRow.addView(rightCol);
-
-        multiLayout.addView(topRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.46f));
-
-        mainTimer = makeTimerView("0:00:000", profilePauseColors[3], 3);
-        tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
-        multiLayout.addView(mainTimer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.34f));
-
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        btnSettings = makeFlatButton("setting");
-        btnStartAll = makeFlatButton("start all");
-        btnStopAll = makeFlatButton("stop all");
-        btnResetAll = makeFlatButton("reset all");
-
-        btnSettings.setOnClickListener(v -> showSettingsMenu(v));
-        btnStartAll.setOnClickListener(v -> startAll());
-        btnStopAll.setOnClickListener(v -> stopAll());
-        btnResetAll.setOnClickListener(v -> resetAll());
-
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        btnRow.addView(btnSettings, btnLp);
-        btnRow.addView(btnStartAll, btnLp);
-        btnRow.addView(btnStopAll, btnLp);
-        btnRow.addView(btnResetAll, btnLp);
-
-        multiLayout.addView(btnRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
-
-        singleLayout = new LinearLayout(this);
-        singleLayout.setOrientation(LinearLayout.VERTICAL);
-        singleLayout.setGravity(Gravity.CENTER);
-        singleLayout.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT));
-
-        singleTimer = new TextView(this);
-        singleTimer.setText("0.00");
-        singleTimer.setTextColor(singlePauseColor);
-        singleTimer.setTypeface(singleFont);
-        singleTimer.setGravity(Gravity.CENTER);
-        singleTimer.setSingleLine(true);
-        singleTimer.setMaxLines(1);
-        singleTimer.setIncludeFontPadding(false);
-        singleTimer.setClickable(true);
-        singleTimer.setFocusable(true);
-        singleTimer.setOnClickListener(v -> onSingleClick());
-        tSingle = makeState(singleTimer, false, 0L, "0.00", 0);
-
-        singleLayout.addView(singleTimer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.62f));
-
-        LinearLayout sBtnRow = new LinearLayout(this);
-        sBtnRow.setOrientation(LinearLayout.HORIZONTAL);
-        sBtnRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        singleBtnSettings = makeFlatButton("setting");
-        singleBtnStart = makeFlatButton("start");
-        singleBtnStop = makeFlatButton("stop");
-        singleBtnReset = makeFlatButton("reset");
-
-        singleBtnSettings.setOnClickListener(v -> showSettingsMenu(v));
-        singleBtnStart.setOnClickListener(v -> startSingle());
-        singleBtnStop.setOnClickListener(v -> stopSingle());
-        singleBtnReset.setOnClickListener(v -> resetSingle());
-
-        sBtnRow.addView(singleBtnSettings, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        sBtnRow.addView(singleBtnStart, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        sBtnRow.addView(singleBtnStop, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        sBtnRow.addView(singleBtnReset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-
-        singleLayout.addView(sBtnRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f));
+        buildMultiLayout();
+        buildFnafLayout();
+        buildDefaultLayout();
 
         container.addView(multiLayout);
-        container.addView(singleLayout);
+        container.addView(profileFnafLayout);
+        container.addView(profileDefaultLayout);
 
         int initialW = dp(BASE_W_DP);
         int initialH = dp(BASE_H_DP);
@@ -643,7 +567,7 @@ public class OverlayService extends Service {
                             handler.removeCallbacks(longPressRunnable);
                             return true;
                         }
-                        if (singleMode) {
+                        if (activeProfile == 2) {
                             handler.postDelayed(longPressRunnable, 3000);
                         }
                         return false;
@@ -689,25 +613,238 @@ public class OverlayService extends Service {
         container.post(this::applyAutoSizeConfig);
     }
 
+    private void buildMultiLayout() {
+        multiLayout = new LinearLayout(this);
+        multiLayout.setOrientation(LinearLayout.VERTICAL);
+        multiLayout.setGravity(Gravity.CENTER_HORIZONTAL);
+        multiLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        profileTopLeft = makeTimerView("0:00.0", profilePauseColors[0], 0);
+        profileTopRight = makeTimerView("0:00.0", profilePauseColors[1], 1);
+        profileMidRight = makeTimerView("0:00.0", profilePauseColors[2], 2);
+
+        tLeft = makeState(profileTopLeft, false, 0L, "0:00.0", 0);
+        tTopRight = makeState(profileTopRight, false, 0L, "0:00.0", 1);
+        tMidRight = makeState(profileMidRight, false, 0L, "0:00.0", 2);
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.END);
+        rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        rightCol.addView(profileTopRight, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        rightCol.addView(profileMidRight, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        topRow.addView(profileTopLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        topRow.addView(rightCol);
+
+        multiLayout.addView(topRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.46f));
+
+        mainTimer = makeTimerView("0:00:000", profilePauseColors[3], 3);
+        tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
+        multiLayout.addView(mainTimer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.34f));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnSettings = makeFlatButton("setting");
+        btnStartAll = makeFlatButton("start all");
+        btnStopAll = makeFlatButton("stop all");
+        btnResetAll = makeFlatButton("reset all");
+
+        btnSettings.setOnClickListener(v -> showSettingsMenu(v));
+        btnStartAll.setOnClickListener(v -> startAllMulti());
+        btnStopAll.setOnClickListener(v -> stopAllMulti());
+        btnResetAll.setOnClickListener(v -> resetAllMulti());
+
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        btnRow.addView(btnSettings, btnLp);
+        btnRow.addView(btnStartAll, btnLp);
+        btnRow.addView(btnStopAll, btnLp);
+        btnRow.addView(btnResetAll, btnLp);
+
+        multiLayout.addView(btnRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
+    }
+
+    private void buildFnafLayout() {
+        profileFnafLayout = new LinearLayout(this);
+        profileFnafLayout.setOrientation(LinearLayout.VERTICAL);
+        profileFnafLayout.setGravity(Gravity.CENTER_HORIZONTAL);
+        profileFnafLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+
+        fnafMain = makeTimerView("0:03.4", fnafPauseColor, 3);
+        tFnafMain = makeState(fnafMain, false, 0L, "0:03.4", 3);
+        tFnafMain.isFnafMain = true;
+        profileFnafLayout.addView(fnafMain, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.34f));
+
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        fnafSubLeft = makeTimerView("0:00.0", Color.parseColor("#5EF2E8"), 0);
+        fnafSubRight = makeTimerView("0:00.0", Color.parseColor("#F5E642"), 1);
+
+        tFnafSubLeft = makeState(fnafSubLeft, false, 0L, "0:00.0", 0);
+        tFnafSubRight = makeState(fnafSubRight, false, 0L, "0:00.0", 1);
+
+        subRow.addView(fnafSubLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        subRow.addView(fnafSubRight, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        profileFnafLayout.addView(subRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
+
+        LinearLayout subRow2 = new LinearLayout(this);
+        subRow2.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView subRed = makeTimerView("0:00.0", Color.parseColor("#E8202A"), 2);
+        TextView subMag = makeTimerView("0:00.0", Color.parseColor("#FF4FF0"), 2);
+        subRed.setOnClickListener(v -> {});
+        subMag.setOnClickListener(v -> {});
+
+        subRow2.addView(subRed, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        subRow2.addView(subMag, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        profileFnafLayout.addView(subRow2, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
+
+        fnafRta = new TextView(this);
+        fnafRta.setText("0:19 | 0:53");
+        fnafRta.setTextColor(Color.WHITE);
+        fnafRta.setGravity(Gravity.CENTER);
+        fnafRta.setTypeface(Typeface.DEFAULT_BOLD);
+        profileFnafLayout.addView(fnafRta, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.14f));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        fnafBtnSettings = makeFlatButton("setting");
+        fnafBtnStart = makeFlatButton("start");
+        fnafBtnStop = makeFlatButton("stop");
+        fnafBtnReset = makeFlatButton("reset");
+
+        fnafBtnSettings.setOnClickListener(v -> showSettingsMenu(v));
+        fnafBtnStart.setOnClickListener(v -> {
+            tFnafMain.running = true; tFnafMain.startedAt = SystemClock.elapsedRealtime();
+        });
+        fnafBtnStop.setOnClickListener(v -> stopTimerState(tFnafMain));
+        fnafBtnReset.setOnClickListener(v -> resetTimerState(tFnafMain, "0:03.4"));
+
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        btnRow.addView(fnafBtnSettings, btnLp);
+        btnRow.addView(fnafBtnStart, btnLp);
+        btnRow.addView(fnafBtnStop, btnLp);
+        btnRow.addView(fnafBtnReset, btnLp);
+
+        profileFnafLayout.addView(btnRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.12f));
+        profileFnafLayout.setVisibility(View.GONE);
+    }
+
+    private void buildDefaultLayout() {
+        profileDefaultLayout = new LinearLayout(this);
+        profileDefaultLayout.setOrientation(LinearLayout.VERTICAL);
+        profileDefaultLayout.setGravity(Gravity.CENTER);
+        profileDefaultLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
+
+        defaultTimer = new TextView(this);
+        defaultTimer.setText("0:00:000");
+        defaultTimer.setTextColor(defaultPauseColor);
+        defaultTimer.setTypeface(singleFont);
+        defaultTimer.setGravity(Gravity.CENTER);
+        defaultTimer.setSingleLine(true);
+        defaultTimer.setMaxLines(1);
+        defaultTimer.setIncludeFontPadding(false);
+        defaultTimer.setClickable(true);
+        defaultTimer.setFocusable(true);
+        defaultTimer.setOnClickListener(v -> onDefaultClick());
+        tDefault = makeState(defaultTimer, false, 0L, "0:00:000", 0);
+        tDefault.isDefaultMain = true;
+
+        profileDefaultLayout.addView(defaultTimer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.62f));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        defBtnSettings = makeFlatButton("setting");
+        defBtnStart = makeFlatButton("start");
+        defBtnStop = makeFlatButton("stop");
+        defBtnReset = makeFlatButton("reset");
+
+        defBtnSettings.setOnClickListener(v -> showSettingsMenu(v));
+        defBtnStart.setOnClickListener(v -> { tDefault.running = true; tDefault.startedAt = SystemClock.elapsedRealtime(); });
+        defBtnStop.setOnClickListener(v -> stopTimerState(tDefault));
+        defBtnReset.setOnClickListener(v -> resetTimerState(tDefault, "0:00:000"));
+
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        btnRow.addView(defBtnSettings, btnLp);
+        btnRow.addView(defBtnStart, btnLp);
+        btnRow.addView(defBtnStop, btnLp);
+        btnRow.addView(defBtnReset, btnLp);
+
+        profileDefaultLayout.addView(btnRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f));
+        profileDefaultLayout.setVisibility(View.GONE);
+    }
+
+    private void stopTimerState(TimerState s) {
+        if (s.running) {
+            s.accumulated = s.currentMsInternal();
+            s.running = false;
+        }
+        updateTimerColorState(s);
+    }
+
+    private void resetTimerState(TimerState s, String idle) {
+        s.running = false;
+        s.accumulated = 0L;
+        s.startedAt = SystemClock.elapsedRealtime();
+        s.view.setText(idle);
+        updateTimerColorState(s);
+    }
+
     private void applyAllFonts() {
         if (profileTopLeft != null) {
             profileTopLeft.setTypeface(profileFonts[0]);
             profileTopRight.setTypeface(profileFonts[1]);
             profileMidRight.setTypeface(profileFonts[2]);
             mainTimer.setTypeface(profileFonts[3]);
-            singleTimer.setTypeface(singleFont);
+            fnafMain.setTypeface(profileFonts[3]);
+            fnafSubLeft.setTypeface(profileFonts[0]);
+            fnafSubRight.setTypeface(profileFonts[1]);
+            defaultTimer.setTypeface(singleFont);
         }
     }
 
     private void updateTimerColorState(TimerState s) {
         if (s == null || s.view == null) return;
-        if (s == tSingle) {
-            s.view.setTextColor(s.running ? singleRunColor : singlePauseColor);
+        if (s == tDefault || s.isDefaultMain) {
+            s.view.setTextColor(s.running ? defaultRunColor : defaultPauseColor);
             return;
         }
-        int idx = s.profileIndex;
-        if (idx < 0 || idx > 3) return;
-        s.view.setTextColor(s.running ? profileRunColors[idx] : profilePauseColors[idx]);
+        if (s == tFnafMain || s.isFnafMain) {
+            s.view.setTextColor(s.running ? fnafRunColor : fnafPauseColor);
+            return;
+        }
+        int idx = s.colorIndex;
+        if (idx >= 0 && idx <= 3) {
+            s.view.setTextColor(s.running ? profileRunColors[idx] : profilePauseColors[idx]);
+        }
     }
 
     private void updateAllColorsByState() {
@@ -715,18 +852,17 @@ public class OverlayService extends Service {
         updateTimerColorState(tTopRight);
         updateTimerColorState(tMidRight);
         updateTimerColorState(tMain);
-        updateTimerColorState(tSingle);
+        updateTimerColorState(tFnafMain);
+        updateTimerColorState(tFnafSubLeft);
+        updateTimerColorState(tFnafSubRight);
+        updateTimerColorState(tDefault);
     }
 
     private void applyMode() {
-        if (multiLayout == null || singleLayout == null) return;
-        if (singleMode) {
-            multiLayout.setVisibility(View.GONE);
-            singleLayout.setVisibility(View.VISIBLE);
-        } else {
-            multiLayout.setVisibility(View.VISIBLE);
-            singleLayout.setVisibility(View.GONE);
-        }
+        if (multiLayout == null) return;
+        multiLayout.setVisibility(activeProfile == 0 ? View.VISIBLE : View.GONE);
+        profileFnafLayout.setVisibility(activeProfile == 1 ? View.VISIBLE : View.GONE);
+        profileDefaultLayout.setVisibility(activeProfile == 2 ? View.VISIBLE : View.GONE);
         applyAutoSizeConfig();
     }
 
@@ -775,11 +911,15 @@ public class OverlayService extends Service {
         configureAutoSize(profileTopRight);
         configureAutoSize(profileMidRight);
         configureAutoSize(mainTimer);
-        configureAutoSize(singleTimer);
+        configureAutoSize(fnafMain);
+        configureAutoSize(fnafSubLeft);
+        configureAutoSize(fnafSubRight);
+        configureAutoSize(defaultTimer);
 
         float btnSp = 11f * Math.max(0.65f, sizeScale);
         Button[] allBtns = {btnSettings, btnStartAll, btnStopAll, btnResetAll,
-                singleBtnSettings, singleBtnStart, singleBtnStop, singleBtnReset};
+                fnafBtnSettings, fnafBtnStart, fnafBtnStop, fnafBtnReset,
+                defBtnSettings, defBtnStart, defBtnStop, defBtnReset};
         for (Button b : allBtns) {
             if (b != null) b.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         }
@@ -835,7 +975,7 @@ public class OverlayService extends Service {
         s.countdown = countdown;
         s.countdownFrom = fromMs;
         s.idleText = idle;
-        s.profileIndex = profileIndex;
+        s.colorIndex = profileIndex;
         s.view.setOnClickListener(v -> onTimerClick(s));
         return s;
     }
@@ -852,16 +992,10 @@ public class OverlayService extends Service {
     private void onTimerClick(TimerState s) {
         long now = SystemClock.elapsedRealtime();
         if (now - s.lastClickAt < 300) {
-            s.running = false;
-            s.accumulated = 0L;
-            s.startedAt = now;
-            s.lastClickAt = 0L;
-            s.view.setText(s.countdown ? formatThree(s.countdownFrom) : "0:00:000");
-            updateTimerColorState(s);
+            resetTimerState(s, s.idleText);
             return;
         }
         s.lastClickAt = now;
-
         if (s.running) {
             s.accumulated = s.currentMsInternal();
             s.running = false;
@@ -872,39 +1006,16 @@ public class OverlayService extends Service {
         updateTimerColorState(s);
     }
 
-    private void onSingleClick() {
-        long now = SystemClock.elapsedRealtime();
-        if (now - tSingle.lastClickAt < 300) {
-            tSingle.running = false;
-            tSingle.accumulated = 0L;
-            tSingle.startedAt = now;
-            tSingle.lastClickAt = 0L;
-            singleTimer.setText("0.00");
-            updateTimerColorState(tSingle);
-            return;
-        }
-        tSingle.lastClickAt = now;
-        if (tSingle.running) {
-            tSingle.accumulated = tSingle.currentMsInternal();
-            tSingle.running = false;
-        } else {
-            tSingle.startedAt = now;
-            tSingle.running = true;
-        }
-        updateTimerColorState(tSingle);
+    private void onDefaultClick() {
+        onTimerClick(tDefault);
     }
 
-    private void updateTimerView(TimerState s, boolean countdown) {
+    private void updateTimerView(TimerState s, boolean shortFormat) {
         long ms = s.currentMs();
-        s.view.setText(countdown ? formatThree(ms) : formatPrecise(ms));
+        s.view.setText(shortFormat ? formatShort(ms) : formatPrecise(ms));
     }
 
-    private void updateSingleView() {
-        long ms = tSingle.currentMs();
-        singleTimer.setText(formatShort(ms));
-    }
-
-    private void startAll() {
+    private void startAllMulti() {
         long now = SystemClock.elapsedRealtime();
         for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
             if (!s.running) { s.startedAt = now; s.running = true; }
@@ -912,44 +1023,20 @@ public class OverlayService extends Service {
         updateAllColorsByState();
     }
 
-    private void stopAll() {
+    private void stopAllMulti() {
         for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
             if (s.running) { s.accumulated = s.currentMsInternal(); s.running = false; }
         }
         updateAllColorsByState();
     }
 
-    private void resetAll() {
+    private void resetAllMulti() {
         for (TimerState s : new TimerState[]{tLeft, tTopRight, tMidRight, tMain}) {
             s.running = false; s.accumulated = 0L;
             s.startedAt = SystemClock.elapsedRealtime();
-            s.view.setText(s.countdown ? "5:000" : "0:00:000");
+            s.view.setText(s.idleText);
         }
         updateAllColorsByState();
-    }
-
-    private void startSingle() {
-        if (!tSingle.running) {
-            tSingle.startedAt = SystemClock.elapsedRealtime();
-            tSingle.running = true;
-            updateTimerColorState(tSingle);
-        }
-    }
-
-    private void stopSingle() {
-        if (tSingle.running) {
-            tSingle.accumulated = tSingle.currentMsInternal();
-            tSingle.running = false;
-            updateTimerColorState(tSingle);
-        }
-    }
-
-    private void resetSingle() {
-        tSingle.running = false;
-        tSingle.accumulated = 0L;
-        tSingle.startedAt = SystemClock.elapsedRealtime();
-        singleTimer.setText("0.00");
-        updateTimerColorState(tSingle);
     }
 
     private Button makeFlatButton(String text) {
@@ -1004,7 +1091,6 @@ public class OverlayService extends Service {
                 if (moveMode) {
                     setMoveMode(false);
                 }
-                return false;
             }
             return false;
         });
@@ -1026,32 +1112,29 @@ public class OverlayService extends Service {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         styleMenuContainer(menu);
-        menu.setMinimumWidth(dp(190));
+        menu.setMinimumWidth(dp(220));
 
-        addMenuItem(menu, singleMode ? "Mode: Single (0.00)" : "Mode: Multi (4 timers)", false, v -> {
-            singleMode = !singleMode;
+        String profileName = activeProfile == 0 ? "Multi" : (activeProfile == 1 ? "FNAF 1" : "Default");
+        addMenuItem(menu, "Profile: " + profileName, false, v -> {
+            activeProfile = (activeProfile + 1) % 3;
             savePrefs();
             applyMode();
+            activePopup.dismiss();
+        });
+        addMenuItem(menu, "Size menu", false, v -> { activePopup.dismiss(); showMenuSizeMenu(anchor); });
+        addMenuItem(menu, moveMode ? "Move Mode: ON (toque fora p/ sair)" : "Move Mode: OFF", moveMode, v -> {
+            setMoveMode(!moveMode);
             activePopup.dismiss();
         });
         addMenuItem(menu, "Menu theme", false, v -> { activePopup.dismiss(); showMenuThemeMenu(anchor); });
         addMenuItem(menu, "Background color", false, v -> { activePopup.dismiss(); showBgColorPicker(anchor); });
         addMenuItem(menu, "Timer colors", false, v -> { activePopup.dismiss(); showTimerThemeMenu(anchor); });
         addMenuItem(menu, "Custom Font", false, v -> { activePopup.dismiss(); showFontPickTargetMenu(anchor); });
-        addMenuItem(menu, "Size menu", false, v -> { activePopup.dismiss(); showMenuSizeMenu(anchor); });
-        addMenuItem(menu, moveMode ? "Move mode: ON (toque fora p/ sair)" : "Move mode: OFF", moveMode, v -> {
-            setMoveMode(!moveMode);
-            activePopup.dismiss();
-        });
         addMenuItem(menu, "Reset Position", false, v -> {
             params.x = Math.max(0, (screenW - params.width) / 2);
             params.y = Math.max(dp(40), (int) (screenH * 0.15f));
             clampPosition();
             wm.updateViewLayout(container, params);
-            activePopup.dismiss();
-        });
-        addMenuItem(menu, "Stop All", false, v -> {
-            if (singleMode) stopSingle(); else stopAll();
             activePopup.dismiss();
         });
         addMenuItem(menu, "Exit", false, v -> {
@@ -1060,7 +1143,7 @@ public class OverlayService extends Service {
             stopSelf();
         });
 
-        activePopup = new PopupWindow(menu, dp(200), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(menu, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         dismissPopupOnOutsideTouch(activePopup, anchor);
@@ -1078,7 +1161,7 @@ public class OverlayService extends Service {
             savePrefs();
             activePopup.dismiss();
         });
-        addMenuItem(menu, "Compact (0.8x)", Math.abs(menuSizeScale - 0.8f) < 0.05f, v -> {
+        addMenuItem(menu, "Small (0.8x)", Math.abs(menuSizeScale - 0.8f) < 0.05f, v -> {
             menuSizeScale = 0.8f;
             savePrefs();
             activePopup.dismiss();
@@ -1088,7 +1171,7 @@ public class OverlayService extends Service {
             savePrefs();
             activePopup.dismiss();
         });
-        addMenuItem(menu, "Personalizado...", false, v -> {
+        addMenuItem(menu, "Custom...", false, v -> {
             activePopup.dismiss();
             showCustomMenuSizeInput(anchor);
         });
@@ -1107,7 +1190,7 @@ public class OverlayService extends Service {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         TextView lbl = new TextView(this);
-        lbl.setText("Tamanho do menu (0.5x a 35x):");
+        lbl.setText("Menu size (0.5x a 35x):");
         lbl.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         box.addView(lbl);
@@ -1119,7 +1202,7 @@ public class OverlayService extends Service {
         box.addView(et);
 
         TextView btnApply = new TextView(this);
-        btnApply.setText("Aplicar");
+        btnApply.setText("Apply");
         btnApply.setPadding(dp(12), dp(8), dp(12), dp(8));
         btnApply.setGravity(Gravity.CENTER);
         btnApply.setBackgroundColor(HIGHLIGHT_BLUE);
@@ -1154,30 +1237,12 @@ public class OverlayService extends Service {
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(220));
 
-        addMenuItem(menu, "Set Font All...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 5);
-        });
-        addMenuItem(menu, "Single Timer...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 0);
-        });
-        addMenuItem(menu, "Profile 1 (Azul/Esq)...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 1);
-        });
-        addMenuItem(menu, "Profile 2 (Roxo/Cima)...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 2);
-        });
-        addMenuItem(menu, "Profile 3 (Magenta/Baixo)...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 3);
-        });
-        addMenuItem(menu, "Profile Default (Principal)...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickFontProfile", 4);
-        });
+        addMenuItem(menu, "Set Font All...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 5); });
+        addMenuItem(menu, "Default Timer...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 0); });
+        addMenuItem(menu, "Profile 1 (Azul)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 1); });
+        addMenuItem(menu, "Profile 2 (Roxo)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 2); });
+        addMenuItem(menu, "Profile 3 (Magenta)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 3); });
+        addMenuItem(menu, "Profile Main...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 4); });
 
         activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1196,10 +1261,7 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
         addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
         addMenuItem(menu, "Custom RGB...", menuThemeMode == 3, v -> { activePopup.dismiss(); showMenuCustomColorPicker(anchor); });
-        addMenuItem(menu, "Import Image...", menuThemeMode == 4, v -> {
-            activePopup.dismiss();
-            launchPick("pickImageTarget", 0);
-        });
+        addMenuItem(menu, "Import Image...", menuThemeMode == 4, v -> { activePopup.dismiss(); launchPick("pickImageTarget", 0); });
 
         activePopup = new PopupWindow(menu, dp(210), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1316,16 +1378,9 @@ public class OverlayService extends Service {
         });
         box.addView(alpha);
 
-        addMenuItem(box, "Import Image...", false, v -> {
-            activePopup.dismiss();
-            launchPick("pickImageTarget", 1);
-        });
-
+        addMenuItem(box, "Import Image...", false, v -> { activePopup.dismiss(); launchPick("pickImageTarget", 1); });
         if (hudBgBitmapRaw != null) {
-            addMenuItem(box, "Image Adjustments...", false, v -> {
-                activePopup.dismiss();
-                showImageAdjustments(anchor);
-            });
+            addMenuItem(box, "Image Adjustments...", false, v -> { activePopup.dismiss(); showImageAdjustments(anchor); });
         }
 
         activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -1347,35 +1402,31 @@ public class OverlayService extends Service {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         box.addView(title);
 
-        addSliderRow(box, "Nitidez", 0, 100, (int) (imgSharp * 100), p -> {
+        addSliderRow(box, "Sharpness", 0, 100, (int) (imgSharp * 100), p -> {
             imgSharp = p / 100f;
             processHudBitmap();
             applyHudBackground();
             savePrefs();
         });
-
-        addSliderRow(box, "Gama", 20, 300, (int) (imgGamma * 100), p -> {
+        addSliderRow(box, "Gamma", 20, 300, (int) (imgGamma * 100), p -> {
             imgGamma = p / 100f;
             processHudBitmap();
             applyHudBackground();
             savePrefs();
         });
-
-        addSliderRow(box, "Saturação", 0, 300, (int) (imgSat * 100), p -> {
+        addSliderRow(box, "Saturation", 0, 300, (int) (imgSat * 100), p -> {
             imgSat = p / 100f;
             processHudBitmap();
             applyHudBackground();
             savePrefs();
         });
-
-        addSliderRow(box, "Opacidade", 0, 100, (int) (imgAlpha * 100), p -> {
+        addSliderRow(box, "Opacity", 0, 100, (int) (imgAlpha * 100), p -> {
             imgAlpha = p / 100f;
             processHudBitmap();
             applyHudBackground();
             savePrefs();
         });
-
-        addMenuItem(box, "Voltar para RGB (Sólido)", false, v -> {
+        addMenuItem(box, "Back to RGB (Solid)", false, v -> {
             hudUseImage = false;
             savePrefs();
             applyHudBackground();
@@ -1417,9 +1468,9 @@ public class OverlayService extends Service {
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(230));
 
-        String[] profiles = singleMode
-                ? new String[]{"Timer Único"}
-                : new String[]{"Timer 1 (Azul/Esq)", "Timer 2 (Roxo/Cima)", "Timer 3 (Magenta/Baixo)", "Profile Default (Principal)"};
+        String[] profiles = activeProfile == 0
+                ? new String[]{"Timer 1 (Blue)", "Timer 2 (Purple)", "Timer 3 (Magenta)", "Main Timer"}
+                : (activeProfile == 1 ? new String[]{"FNAF 1 Main"} : new String[]{"Default Timer"});
         for (int i = 0; i < profiles.length; i++) {
             final int idx = i;
             addMenuItem(menu, profiles[i], false, v -> {
@@ -1442,36 +1493,40 @@ public class OverlayService extends Service {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         TextView title = new TextView(this);
-        title.setText("Cores do timer");
+        title.setText("Timer Colors");
         title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         box.addView(title);
 
         TextView lblRun = new TextView(this);
-        lblRun.setText("Cor RUNNING (rodando)");
+        lblRun.setText("RUNNING color");
         lblRun.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         lblRun.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         box.addView(lblRun);
 
-        int curRun = singleMode ? singleRunColor : profileRunColors[profileIndex];
+        int curRun = activeProfile == 0 ? profileRunColors[profileIndex]
+                : (activeProfile == 1 ? fnafRunColor : defaultRunColor);
         addColorControls(box, curRun, c -> {
-            if (singleMode) singleRunColor = c;
-            else profileRunColors[profileIndex] = c;
+            if (activeProfile == 0) profileRunColors[profileIndex] = c;
+            else if (activeProfile == 1) fnafRunColor = c;
+            else defaultRunColor = c;
             savePrefs();
             updateAllColorsByState();
         });
 
         TextView lblPause = new TextView(this);
-        lblPause.setText("Cor PAUSE (pausado/parado)");
+        lblPause.setText("PAUSE color");
         lblPause.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         lblPause.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         lblPause.setPadding(0, dp(8), 0, 0);
         box.addView(lblPause);
 
-        int curPause = singleMode ? singlePauseColor : profilePauseColors[profileIndex];
+        int curPause = activeProfile == 0 ? profilePauseColors[profileIndex]
+                : (activeProfile == 1 ? fnafPauseColor : defaultPauseColor);
         addColorControls(box, curPause, c -> {
-            if (singleMode) singlePauseColor = c;
-            else profilePauseColors[profileIndex] = c;
+            if (activeProfile == 0) profilePauseColors[profileIndex] = c;
+            else if (activeProfile == 1) fnafPauseColor = c;
+            else defaultPauseColor = c;
             savePrefs();
             updateAllColorsByState();
         });
@@ -1540,12 +1595,6 @@ public class OverlayService extends Service {
 
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
-    private String formatThree(long ms) {
-        long minutes = ms / 60000, seconds = (ms / 1000) % 60, millis = ms % 1000;
-        if (minutes > 0) return String.format("%d:%02d:%03d", minutes, seconds, millis);
-        return String.format("%d:%03d", seconds, millis);
-    }
-
     private String formatPrecise(long ms) {
         long minutes = ms / 60000, seconds = (ms / 1000) % 60, millis = ms % 1000;
         return String.format("%d:%02d:%03d", minutes, seconds, millis);
@@ -1554,7 +1603,7 @@ public class OverlayService extends Service {
     private String formatShort(long ms) {
         long seconds = ms / 1000;
         long millis = ms % 1000;
-        return String.format("%d.%02d", seconds, millis / 10);
+        return String.format("%d:%02d.%d", seconds / 60, seconds % 60, millis / 100);
     }
 
     @Override public void onDestroy() {
