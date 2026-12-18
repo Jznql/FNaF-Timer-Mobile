@@ -1,3 +1,4 @@
+// language: Java, file: app/src/main/java/com/example/overlaytimer/OverlayService.java
 package com.example.overlaytimer;
 
 import android.app.Notification;
@@ -10,6 +11,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -46,9 +48,8 @@ public class OverlayService extends Service {
     private static final float BASE_PROFILE_SP = 44f;
     private static final float BASE_MAIN_SP = 76f;
 
-    // fontes por profile: 0=Azul, 1=Roxo, 2=Magenta, 3=Principal
     private final Typeface[] profileFonts = new Typeface[4];
-    private final int[] profileFontId = {0, 0, 0, 0}; // 0=system, 1=mono, 2=serif, 3=custom
+    private final int[] profileFontId = {0, 0, 0, 0};
 
     private boolean pinching = false;
     private float pinchStartDist = 0f, pinchStartScale = 1.0f;
@@ -97,6 +98,19 @@ public class OverlayService extends Service {
     };
 
     @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && "com.example.overlaytimer.ACTION_FONT_PICKED".equals(intent.getAction())) {
+            int profile = intent.getIntExtra("profile", -1);
+            String uriStr = intent.getStringExtra("uri");
+            if (profile >= 0 && uriStr != null) {
+                Typeface tf = FontHelper.loadTypeface(this, Uri.parse(uriStr));
+                if (tf != null) applyFontToProfile(profile, tf, 3);
+            }
+        }
+        return START_STICKY;
+    }
+
+    @Override
     public void onCreate() {
         super.onCreate();
         startForeground(1, buildNotification());
@@ -105,8 +119,6 @@ public class OverlayService extends Service {
         screenH = getResources().getDisplayMetrics().heightPixels;
         minW = dp(220);
         minH = dp(140);
-
-        // fontes iniciais = padrão do sistema
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
 
         buildHud();
@@ -306,7 +318,6 @@ public class OverlayService extends Service {
         return s;
     }
 
-    // --- FONTES POR PROFILE ---
     private void applyFontToProfile(int profileIndex, Typeface tf, int fontId) {
         profileFonts[profileIndex] = tf;
         profileFontId[profileIndex] = fontId;
@@ -362,47 +373,17 @@ public class OverlayService extends Service {
 
         addMenuItem(menu, "Load .ttf/.otf...", profileFontId[profileIndex] == 3, v -> {
             activePopup.dismiss();
-            openFontPicker(profileIndex);
+            // delega para a MainActivity (Service não tem startActivityForResult)
+            Intent launch = new Intent(this, MainActivity.class);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            launch.putExtra("pickFontProfile", profileIndex);
+            startActivity(launch);
         });
 
         activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
-    }
-
-    private void openFontPicker(int profileIndex) {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream"});
-        i.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        pendingFontProfile = profileIndex;
-        try {
-            startActivityForResult(i, 5001);
-        } catch (Exception ex) {
-            // fallback sem filtro de MIME
-            Intent i2 = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i2.addCategory(Intent.CATEGORY_OPENABLE);
-            i2.setType("*/*");
-            i2.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivityForResult(i2, 5001);
-        }
-    }
-
-    private int pendingFontProfile = -1;
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 5001 && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            Typeface tf = FontHelper.loadTypeface(this, data.getData());
-            if (tf != null && pendingFontProfile >= 0) {
-                applyFontToProfile(pendingFontProfile, tf, 3);
-            }
-            pendingFontProfile = -1;
-        }
     }
 
     private int currentW(View v) { return (params.width <= 0) ? v.getWidth() : params.width; }
@@ -674,13 +655,4 @@ public class OverlayService extends Service {
 
     private String formatPrecise(long ms) {
         long minutes = ms / 60000, seconds = (ms / 1000) % 60, millis = ms % 1000;
-        return String.format("%d:%02d:%03d", minutes, seconds, millis);
-    }
-
-    @Override public void onDestroy() {
-        if (container != null) { container.removeCallbacks(ticker); if (wm != null) wm.removeView(container); }
-        super.onDestroy();
-    }
-
-    @Override public IBinder onBind(Intent intent) { return null; }
-}
+        return String.format("%d:%02d
