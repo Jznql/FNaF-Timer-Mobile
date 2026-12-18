@@ -1,6 +1,5 @@
 package com.example.overlaytimer;
 
-import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -16,7 +15,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -36,11 +34,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 public class OverlayService extends Service {
-
-    private static final int REQ_FONT = 5001;
-    private static final int REQ_IMAGE = 5002;
-    private int pendingProfile = -1;
-    private int pendingImageTarget = -1;
 
     private WindowManager wm;
     private LinearLayout container;
@@ -131,6 +124,7 @@ public class OverlayService extends Service {
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
+            if (container == null) return;
             if (!singleMode) {
                 updateTimerView(tLeft, true);
                 updateTimerView(tTopRight, true);
@@ -145,31 +139,22 @@ public class OverlayService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null) {
-            if ("com.example.overlaytimer.ACTION_START_OVERLAY".equals(intent.getAction())) {
-                if (Settings.canDrawOverlays(this)) {
-                    if (container == null) {
-                        startForeground(1, buildNotification());
-                        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                        screenW = getResources().getDisplayMetrics().widthPixels;
-                        screenH = getResources().getDisplayMetrics().heightPixels;
-                        minW = dp(160);
-                        minH = dp(90);
-                        for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
-                        buildHud();
-                        container.post(ticker);
-                    }
-                }
-            } else if ("com.example.overlaytimer.ACTION_STOP_OVERLAY".equals(intent.getAction())) {
+        startForeground(1, buildNotification());
+
+        if (intent != null && intent.getAction() != null) {
+            String act = intent.getAction();
+            if ("com.example.overlaytimer.ACTION_STOP_OVERLAY".equals(act)) {
                 removeHud();
-            } else if ("com.example.overlaytimer.ACTION_FONT_PICKED".equals(intent.getAction())) {
+                stopSelf();
+                return START_NOT_STICKY;
+            } else if ("com.example.overlaytimer.ACTION_FONT_PICKED".equals(act)) {
                 int profile = intent.getIntExtra("profile", -1);
                 String uriStr = intent.getStringExtra("uri");
                 if (profile >= 0 && uriStr != null && container != null) {
                     Typeface tf = FontHelper.loadTypeface(this, Uri.parse(uriStr));
                     if (tf != null) applyFontToProfile(profile, tf, 3);
                 }
-            } else if ("com.example.overlaytimer.ACTION_IMAGE_PICKED".equals(intent.getAction())) {
+            } else if ("com.example.overlaytimer.ACTION_IMAGE_PICKED".equals(act)) {
                 int target = intent.getIntExtra("target", 0);
                 String uriStr = intent.getStringExtra("uri");
                 if (uriStr != null && container != null) {
@@ -184,7 +169,11 @@ public class OverlayService extends Service {
                         }
                     }
                 }
+            } else {
+                ensureHud();
             }
+        } else {
+            ensureHud();
         }
         return START_STICKY;
     }
@@ -192,30 +181,6 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        Notification n = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel("overlay_timer", "Timer", NotificationManager.IMPORTANCE_LOW);
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
-        }
-        startForeground(1, n);
-    }
-
-    private void removeHud() {
-        handler.removeCallbacks(longPressRunnable);
-        if (container != null) {
-            container.removeCallbacks(ticker);
-            if (wm != null) {
-                try { wm.removeView(container); } catch (Throwable ignored) {}
-            }
-            container = null;
-        }
-        if (activePopup != null && activePopup.isShowing()) activePopup.dismiss();
-    }
-
-    private void startOverlayInternal() {
-        if (container != null) return;
-        if (!Settings.canDrawOverlays(this)) return;
         startForeground(1, buildNotification());
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         screenW = getResources().getDisplayMetrics().widthPixels;
@@ -223,8 +188,27 @@ public class OverlayService extends Service {
         minW = dp(160);
         minH = dp(90);
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
+        ensureHud();
+    }
+
+    private void ensureHud() {
+        if (container != null) return;
+        if (!Settings.canDrawOverlays(this)) return;
+        if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         buildHud();
         container.post(ticker);
+    }
+
+    private void removeHud() {
+        handler.removeCallbacks(longPressRunnable);
+        if (activePopup != null && activePopup.isShowing()) activePopup.dismiss();
+        if (container != null) {
+            container.removeCallbacks(ticker);
+            if (wm != null) {
+                try { wm.removeView(container); } catch (Throwable ignored) {}
+            }
+            container = null;
+        }
     }
 
     private Bitmap decodeBitmapFromUri(Uri uri) {
@@ -483,6 +467,7 @@ public class OverlayService extends Service {
     }
 
     private void applyMode() {
+        if (multiLayout == null || singleLayout == null) return;
         if (singleMode) {
             multiLayout.setVisibility(View.GONE);
             singleLayout.setVisibility(View.VISIBLE);
@@ -802,7 +787,11 @@ public class OverlayService extends Service {
             if (singleMode) stopSingle(); else stopAll();
             activePopup.dismiss();
         });
-        addMenuItem(menu, "Exit", false, v -> { activePopup.dismiss(); stopSelf(); });
+        addMenuItem(menu, "Exit", false, v -> {
+            activePopup.dismiss();
+            removeHud();
+            stopSelf();
+        });
 
         activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
