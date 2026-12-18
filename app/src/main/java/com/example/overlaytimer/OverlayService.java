@@ -4,11 +4,18 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -27,13 +34,26 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
 public class OverlayService extends Service {
+
+    private static final String PREFS = "overlay_prefs";
+    private static final String K_HUD_BG_URI = "hud_bg_uri";
+    private static final String K_MENU_BG_URI = "menu_bg_uri";
+    private static final String K_HUD_COLOR = "hud_color";
+    private static final String K_MENU_COLOR = "menu_color";
+    private static final String K_MENU_MODE = "menu_mode";
+    private static final String K_SINGLE_MODE = "single_mode";
+    private static final String K_HUD_USE_IMAGE = "hud_use_image";
+
+    private static final String K_SHARP = "img_sharp";
+    private static final String K_GAMMA = "img_gamma";
+    private static final String K_SAT = "img_sat";
+    private static final String K_ALPHA = "img_alpha";
 
     private WindowManager wm;
     private LinearLayout container;
@@ -51,8 +71,15 @@ public class OverlayService extends Service {
     private int menuThemeMode = 1;
     private int menuCustomBg = Color.BLACK;
     private int hudBgColor = Color.BLACK;
+    private boolean hudUseImage = false;
     private Bitmap menuBgBitmap = null;
-    private Bitmap hudBgBitmap = null;
+    private Bitmap hudBgBitmapRaw = null;
+    private Bitmap hudBgBitmapProc = null;
+
+    private float imgSharp = 0.0f;
+    private float imgGamma = 1.0f;
+    private float imgSat = 1.0f;
+    private float imgAlpha = 1.0f;
 
     private PopupWindow activePopup;
     private static final int HIGHLIGHT_BLUE = Color.parseColor("#1A73E8");
@@ -137,6 +164,48 @@ public class OverlayService extends Service {
         }
     };
 
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private void loadPrefs() {
+        SharedPreferences p = prefs();
+        hudBgColor = p.getInt(K_HUD_COLOR, Color.BLACK);
+        menuCustomBg = p.getInt(K_MENU_COLOR, Color.BLACK);
+        menuThemeMode = p.getInt(K_MENU_MODE, 1);
+        singleMode = p.getBoolean(K_SINGLE_MODE, false);
+        hudUseImage = p.getBoolean(K_HUD_USE_IMAGE, false);
+
+        imgSharp = p.getFloat(K_SHARP, 0.0f);
+        imgGamma = p.getFloat(K_GAMMA, 1.0f);
+        imgSat = p.getFloat(K_SAT, 1.0f);
+        imgAlpha = p.getFloat(K_ALPHA, 1.0f);
+
+        String menuUri = p.getString(K_MENU_BG_URI, null);
+        if (menuUri != null) {
+            menuBgBitmap = decodeBitmapFromUri(Uri.parse(menuUri));
+        }
+        String hudUri = p.getString(K_HUD_BG_URI, null);
+        if (hudUri != null) {
+            hudBgBitmapRaw = decodeBitmapFromUri(Uri.parse(hudUri));
+            if (hudBgBitmapRaw != null) processHudBitmap();
+        }
+    }
+
+    private void savePrefs() {
+        SharedPreferences.Editor e = prefs().edit();
+        e.putInt(K_HUD_COLOR, hudBgColor);
+        e.putInt(K_MENU_COLOR, menuCustomBg);
+        e.putInt(K_MENU_MODE, menuThemeMode);
+        e.putBoolean(K_SINGLE_MODE, singleMode);
+        e.putBoolean(K_HUD_USE_IMAGE, hudUseImage);
+        e.putFloat(K_SHARP, imgSharp);
+        e.putFloat(K_GAMMA, imgGamma);
+        e.putFloat(K_SAT, imgSat);
+        e.putFloat(K_ALPHA, imgAlpha);
+        e.apply();
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(1, buildNotification());
@@ -163,9 +232,15 @@ public class OverlayService extends Service {
                         if (target == 0) {
                             menuBgBitmap = bmp;
                             menuThemeMode = 4;
+                            prefs().edit().putString(K_MENU_BG_URI, uriStr).apply();
+                            savePrefs();
                         } else {
-                            hudBgBitmap = bmp;
+                            hudBgBitmapRaw = bmp;
+                            hudUseImage = true;
+                            processHudBitmap();
                             applyHudBackground();
+                            prefs().edit().putString(K_HUD_BG_URI, uriStr).apply();
+                            savePrefs();
                         }
                     }
                 }
@@ -188,6 +263,7 @@ public class OverlayService extends Service {
         minW = dp(160);
         minH = dp(90);
         for (int i = 0; i < 4; i++) profileFonts[i] = Typeface.DEFAULT_BOLD;
+        loadPrefs();
         ensureHud();
     }
 
@@ -196,6 +272,7 @@ public class OverlayService extends Service {
         if (!Settings.canDrawOverlays(this)) return;
         if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         buildHud();
+        applyMode();
         container.post(ticker);
     }
 
@@ -223,6 +300,58 @@ public class OverlayService extends Service {
         }
     }
 
+    private void processHudBitmap() {
+        if (hudBgBitmapRaw == null) {
+            hudBgBitmapProc = null;
+            return;
+        }
+        int w = hudBgBitmapRaw.getWidth();
+        int h = hudBgBitmapRaw.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ColorMatrix cm = new ColorMatrix();
+        float sat = imgSat;
+        cm.setSaturation(sat);
+
+        float g = imgGamma;
+        if (Math.abs(g - 1.0f) > 0.01f) {
+            float inv = 1.0f / Math.max(0.1f, g);
+            ColorMatrix gammaM = new ColorMatrix(new float[]{
+                    inv, 0, 0, 0, 0,
+                    0, inv, 0, 0, 0,
+                    0, 0, inv, 0, 0,
+                    0, 0, 0, 1, 0
+            });
+            cm.postConcat(gammaM);
+        }
+
+        float a = imgAlpha;
+        ColorMatrix alphaM = new ColorMatrix(new float[]{
+                1, 0, 0, 0, 0,
+                0, 1, 0, 0, 0,
+                0, 0, 1, 0, 0,
+                0, 0, 0, a, 0
+        });
+        cm.postConcat(alphaM);
+
+        if (imgSharp > 0.05f) {
+            float s = imgSharp;
+            ColorMatrix sharpM = new ColorMatrix(new float[]{
+                    1 + 4 * s, -s, -s, 0, 0,
+                    -s, 1 + 4 * s, -s, 0, 0,
+                    -s, -s, 1 + 4 * s, 0, 0,
+                    0, 0, 0, 1, 0
+            });
+            cm.postConcat(sharpM);
+        }
+
+        paint.setColorFilter(new ColorMatrixColorFilter(cm));
+        canvas.drawBitmap(hudBgBitmapRaw, 0, 0, paint);
+        hudBgBitmapProc = out;
+    }
+
     private Notification buildNotification() {
         String ch = "overlay_timer";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -242,58 +371,49 @@ public class OverlayService extends Service {
         container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setGravity(Gravity.CENTER_HORIZONTAL);
-        container.setBackgroundColor(hudBgColor);
         container.setClipChildren(true);
         container.setClipToPadding(true);
-        container.setPadding(dp(8), dp(6), dp(8), dp(6));
+        container.setPadding(dp(4), dp(3), dp(4), dp(3));
+        container.setWeightSum(1f);
 
         multiLayout = new LinearLayout(this);
         multiLayout.setOrientation(LinearLayout.VERTICAL);
         multiLayout.setGravity(Gravity.CENTER_HORIZONTAL);
+        multiLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
 
-        GridLayout topGrid = new GridLayout(this);
-        topGrid.setColumnCount(2);
-        topGrid.setRowCount(2);
-        topGrid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
-        topGrid.setUseDefaultMargins(false);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        profileTopLeft = makeTimerView("0:000", profileColors[0], 0);
-        profileTopRight = makeTimerView("0:000", profileColors[1], 1);
-        profileMidRight = makeTimerView("0:000", profileColors[2], 2);
+        profileTopLeft = makeTimerView("5:000", profileColors[0], 0);
+        profileTopRight = makeTimerView("5:000", profileColors[1], 1);
+        profileMidRight = makeTimerView("5:000", profileColors[2], 2);
 
-        tLeft = makeState(profileTopLeft, true, 5000L, "0:000", 0);
-        tTopRight = makeState(profileTopRight, true, 5000L, "0:000", 1);
-        tMidRight = makeState(profileMidRight, true, 5000L, "0:000", 2);
+        tLeft = makeState(profileTopLeft, true, 5000L, "5:000", 0);
+        tTopRight = makeState(profileTopRight, true, 5000L, "5:000", 1);
+        tMidRight = makeState(profileMidRight, true, 5000L, "5:000", 2);
 
-        GridLayout.LayoutParams lpLeft = new GridLayout.LayoutParams(
-                GridLayout.spec(0, 1, 1f), GridLayout.spec(0, 1, 1f));
-        lpLeft.width = 0;
-        lpLeft.height = 0;
-        lpLeft.setGravity(Gravity.CENTER);
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.END);
+        rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        rightCol.addView(profileTopRight, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        rightCol.addView(profileMidRight, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        GridLayout.LayoutParams lpTopRight = new GridLayout.LayoutParams(
-                GridLayout.spec(0, 1, 1f), GridLayout.spec(1, 1, 1f));
-        lpTopRight.width = 0;
-        lpTopRight.height = 0;
-        lpTopRight.setGravity(Gravity.CENTER);
+        topRow.addView(profileTopLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        topRow.addView(rightCol);
 
-        GridLayout.LayoutParams lpMidRight = new GridLayout.LayoutParams(
-                GridLayout.spec(1, 1, 1f), GridLayout.spec(1, 1, 1f));
-        lpMidRight.width = 0;
-        lpMidRight.height = 0;
-        lpMidRight.setGravity(Gravity.CENTER);
-
-        topGrid.addView(profileTopLeft, lpLeft);
-        topGrid.addView(profileTopRight, lpTopRight);
-        topGrid.addView(profileMidRight, lpMidRight);
-
-        multiLayout.addView(topGrid, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.42f));
+        multiLayout.addView(topRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.46f));
 
         mainTimer = makeTimerView("0:00:000", profileColors[3], 3);
         tMain = makeState(mainTimer, false, 0L, "0:00:000", 3);
         multiLayout.addView(mainTimer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.34f));
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -310,7 +430,7 @@ public class OverlayService extends Service {
         btnResetAll.setOnClickListener(v -> resetAll());
 
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         btnRow.addView(btnSettings, btnLp);
         btnRow.addView(btnStartAll, btnLp);
         btnRow.addView(btnStopAll, btnLp);
@@ -322,6 +442,9 @@ public class OverlayService extends Service {
         singleLayout = new LinearLayout(this);
         singleLayout.setOrientation(LinearLayout.VERTICAL);
         singleLayout.setGravity(Gravity.CENTER);
+        singleLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT));
 
         singleTimer = new TextView(this);
         singleTimer.setText("0.00");
@@ -331,7 +454,6 @@ public class OverlayService extends Service {
         singleTimer.setSingleLine(true);
         singleTimer.setMaxLines(1);
         singleTimer.setIncludeFontPadding(false);
-        singleTimer.setPadding(dp(4), dp(2), dp(4), dp(2));
         singleTimer.setClickable(true);
         singleTimer.setFocusable(true);
         singleTimer.setOnClickListener(v -> onSingleClick());
@@ -354,19 +476,16 @@ public class OverlayService extends Service {
         singleBtnStop.setOnClickListener(v -> stopSingle());
         singleBtnReset.setOnClickListener(v -> resetSingle());
 
-        sBtnRow.addView(singleBtnSettings, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sBtnRow.addView(singleBtnStart, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sBtnRow.addView(singleBtnStop, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sBtnRow.addView(singleBtnReset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        sBtnRow.addView(singleBtnSettings, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        sBtnRow.addView(singleBtnStart, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        sBtnRow.addView(singleBtnStop, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        sBtnRow.addView(singleBtnReset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         singleLayout.addView(sBtnRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f));
-        singleLayout.setVisibility(View.GONE);
 
-        container.addView(multiLayout, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
-        container.addView(singleLayout, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        container.addView(multiLayout);
+        container.addView(singleLayout);
 
         int initialW = dp(BASE_W_DP);
         int initialH = dp(BASE_H_DP);
@@ -463,6 +582,7 @@ public class OverlayService extends Service {
         });
 
         wm.addView(container, params);
+        applyHudBackground();
         container.post(this::applyAutoSizeConfig);
     }
 
@@ -515,8 +635,8 @@ public class OverlayService extends Service {
     private void applyAutoSizeConfig() {
         if (profileTopLeft == null) return;
 
-        int padH = Math.max(dp(4), Math.round(dp(8) * clamp(sizeScale, 0.5f, 1.5f)));
-        int padV = Math.max(dp(3), Math.round(dp(6) * clamp(sizeScale, 0.5f, 1.5f)));
+        int padH = Math.max(dp(3), Math.round(dp(6) * clamp(sizeScale, 0.5f, 1.5f)));
+        int padV = Math.max(dp(2), Math.round(dp(4) * clamp(sizeScale, 0.5f, 1.5f)));
         container.setPadding(padH, padV, padH, padV);
 
         configureAutoSize(profileTopLeft);
@@ -531,11 +651,12 @@ public class OverlayService extends Service {
         for (Button b : allBtns) {
             if (b != null) b.setTextSize(TypedValue.COMPLEX_UNIT_SP, btnSp);
         }
+        container.requestLayout();
     }
 
     private void configureAutoSize(TextView tv) {
         tv.setAutoSizeTextTypeUniformWithConfiguration(
-                4, 120, 1, TypedValue.COMPLEX_UNIT_SP);
+                4, 150, 1, TypedValue.COMPLEX_UNIT_SP);
         tv.setIncludeFontPadding(false);
         tv.setSingleLine(true);
         tv.setEllipsize(null);
@@ -543,8 +664,11 @@ public class OverlayService extends Service {
     }
 
     private void applyHudBackground() {
-        if (hudBgBitmap != null) {
-            container.setBackground(new BitmapDrawable(getResources(), hudBgBitmap));
+        if (container == null) return;
+        if (hudUseImage && hudBgBitmapProc != null) {
+            BitmapDrawable bd = new BitmapDrawable(getResources(), hudBgBitmapProc);
+            bd.setTileModeXY(Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            container.setBackground(bd);
         } else {
             container.setBackgroundColor(hudBgColor);
         }
@@ -567,7 +691,7 @@ public class OverlayService extends Service {
         tv.setSingleLine(true);
         tv.setMaxLines(1);
         tv.setIncludeFontPadding(false);
-        tv.setPadding(dp(2), dp(2), dp(2), dp(2));
+        tv.setPadding(dp(1), dp(1), dp(1), dp(1));
         tv.setClickable(true);
         tv.setFocusable(true);
         return tv;
@@ -725,7 +849,7 @@ public class OverlayService extends Service {
         b.setMinimumWidth(0);
         b.setSingleLine(true);
         b.setIncludeFontPadding(false);
-        b.setPadding(dp(2), 0, dp(2), 0);
+        b.setPadding(dp(1), 0, dp(1), 0);
 
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(Color.parseColor("#22FFFFFF")));
@@ -747,7 +871,9 @@ public class OverlayService extends Service {
 
     private void styleMenuContainer(LinearLayout box) {
         if (menuThemeMode == 4 && menuBgBitmap != null) {
-            box.setBackground(new BitmapDrawable(getResources(), menuBgBitmap));
+            BitmapDrawable bd = new BitmapDrawable(getResources(), menuBgBitmap);
+            bd.setTileModeXY(Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            box.setBackground(bd);
         } else if (menuThemeMode == 3) {
             box.setBackgroundColor(menuCustomBg);
         } else {
@@ -763,9 +889,11 @@ public class OverlayService extends Service {
         menu.setOrientation(LinearLayout.VERTICAL);
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(190));
+        menu.setMaximumWidth(dp(190));
 
         addMenuItem(menu, singleMode ? "Mode: Single (0.00)" : "Mode: Multi (4 timers)", false, v -> {
             singleMode = !singleMode;
+            savePrefs();
             applyMode();
             activePopup.dismiss();
         });
@@ -793,7 +921,7 @@ public class OverlayService extends Service {
             stopSelf();
         });
 
-        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(menu, dp(200), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -812,16 +940,16 @@ public class OverlayService extends Service {
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(200));
 
-        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; activePopup.dismiss(); showSettingsMenu(anchor); });
-        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; activePopup.dismiss(); showSettingsMenu(anchor); });
-        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; savePrefs(); activePopup.dismiss(); showSettingsMenu(anchor); });
         addMenuItem(menu, "Custom RGB...", menuThemeMode == 3, v -> { activePopup.dismiss(); showMenuCustomColorPicker(anchor); });
         addMenuItem(menu, "Import Image...", menuThemeMode == 4, v -> {
             activePopup.dismiss();
             launchPick("pickImageTarget", 0);
         });
 
-        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(menu, dp(210), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -850,6 +978,7 @@ public class OverlayService extends Service {
                     rgb[ch] = p;
                     menuCustomBg = Color.rgb(rgb[0], rgb[1], rgb[2]);
                     menuThemeMode = 3;
+                    savePrefs();
                     styleMenuContainer(box);
                 }
                 @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -858,7 +987,7 @@ public class OverlayService extends Service {
             box.addView(sb);
         }
 
-        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -889,7 +1018,8 @@ public class OverlayService extends Service {
             swatch.setLayoutParams(lp);
             swatch.setOnClickListener(v -> {
                 hudBgColor = c;
-                hudBgBitmap = null;
+                hudUseImage = false;
+                savePrefs();
                 applyHudBackground();
                 activePopup.dismiss();
             });
@@ -907,7 +1037,8 @@ public class OverlayService extends Service {
                 @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                     rgb[ch] = p;
                     hudBgColor = Color.rgb(rgb[0], rgb[1], rgb[2]);
-                    hudBgBitmap = null;
+                    hudUseImage = false;
+                    savePrefs();
                     applyHudBackground();
                 }
                 @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -922,6 +1053,8 @@ public class OverlayService extends Service {
         alpha.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 hudBgColor = Color.argb(p, Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor));
+                hudUseImage = false;
+                savePrefs();
                 applyHudBackground();
             }
             @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -934,10 +1067,92 @@ public class OverlayService extends Service {
             launchPick("pickImageTarget", 1);
         });
 
-        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        if (hudBgBitmapRaw != null) {
+            addMenuItem(box, "Image Adjustments...", false, v -> {
+                activePopup.dismiss();
+                showImageAdjustments(anchor);
+            });
+        }
+
+        activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showImageAdjustments(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Image Adjustments");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        box.addView(title);
+
+        addSliderRow(box, "Nitidez", 0, 100, (int) (imgSharp * 100), p -> {
+            imgSharp = p / 100f;
+            processHudBitmap();
+            applyHudBackground();
+            savePrefs();
+        });
+
+        addSliderRow(box, "Gama", 20, 300, (int) (imgGamma * 100), p -> {
+            imgGamma = p / 100f;
+            processHudBitmap();
+            applyHudBackground();
+            savePrefs();
+        });
+
+        addSliderRow(box, "Saturação", 0, 300, (int) (imgSat * 100), p -> {
+            imgSat = p / 100f;
+            processHudBitmap();
+            applyHudBackground();
+            savePrefs();
+        });
+
+        addSliderRow(box, "Opacidade", 0, 100, (int) (imgAlpha * 100), p -> {
+            imgAlpha = p / 100f;
+            processHudBitmap();
+            applyHudBackground();
+            savePrefs();
+        });
+
+        addMenuItem(box, "Voltar para RGB (Sólido)", false, v -> {
+            hudUseImage = false;
+            savePrefs();
+            applyHudBackground();
+            activePopup.dismiss();
+        });
+
+        activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private interface IntCallback { void onValue(int v); }
+
+    private void addSliderRow(LinearLayout parent, String label, int min, int max, int cur, IntCallback cb) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        parent.addView(tv);
+
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(max - min);
+        sb.setProgress(Math.max(0, cur - min));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                cb.onValue(p + min);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        parent.addView(sb);
     }
 
     private void showTimerThemeMenu(View anchor) {
@@ -957,7 +1172,7 @@ public class OverlayService extends Service {
             });
         }
 
-        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -1026,7 +1241,7 @@ public class OverlayService extends Service {
             box.addView(sb);
         }
 
-        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         activePopup.setElevation(0f);
         activePopup.showAsDropDown(anchor, 0, 0);
@@ -1037,6 +1252,8 @@ public class OverlayService extends Service {
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if (selected) {
             tv.setBackgroundColor(HIGHLIGHT_BLUE);
             tv.setTextColor(Color.WHITE);
