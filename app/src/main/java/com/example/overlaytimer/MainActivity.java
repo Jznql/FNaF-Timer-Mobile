@@ -17,6 +17,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+
+        int pickProfile = getIntent().getIntExtra("pickFontProfile", -1);
+        if (pickProfile >= 0) {
+            pendingProfile = pickProfile;
+            openFontPicker();
+            return;
+        }
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(64, 64, 64, 64);
@@ -44,9 +52,7 @@ public class MainActivity extends Activity {
         else startService(i);
     }
 
-    // chamado pelo OverlayService quando o usuário escolhe "Load .ttf/.otf..."
-    public void requestFontPick(int profileIndex) {
-        pendingProfile = profileIndex;
+    private void openFontPicker() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -77,6 +83,9 @@ public class MainActivity extends Activity {
             i.putExtra("uri", uri.toString());
             startService(i);
             pendingProfile = -1;
+            finish();
+        } else {
+            finish();
         }
     }
 }
