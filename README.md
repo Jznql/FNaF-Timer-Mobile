@@ -1,6 +1,6 @@
 # FNaF-Timer-Mobile
 
-My APK project includes timers and stopwatches for FNAF
+My APK project (with a touch of DeepSeek) includes timers and stopwatches for FNAF
 
 ...
 
