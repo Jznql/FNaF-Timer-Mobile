@@ -1,113 +1,5 @@
 package com.example.overlaytimer;
 
-import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Build;
-import android.os.Bundle;
-import android.provider.Settings;
-import android.view.Gravity;
-import android.widget.Button;
-import android.widget.LinearLayout;
-
-public class MainActivity extends Activity {
-
-    private static final int REQ_FONT = 5001;
-    private static final int REQ_IMAGE = 5002;
-    private int pendingProfile = -1;
-    private int pendingImageTarget = -1;
-
-    @Override
-    protected void onCreate(Bundle b) {
-        super.onCreate(b);
-
-        int pickProfile = getIntent().getIntExtra("pickFontProfile", -1);
-        int pickImg = getIntent().getIntExtra("pickImageTarget", -1);
-
-        if (pickProfile >= 0) {
-            pendingProfile = pickProfile;
-            openFontPicker();
-            return;
-        }
-        if (pickImg >= 0) {
-            pendingImageTarget = pickImg;
-            openImagePicker();
-            return;
-        }
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
-        root.setPadding(64, 64, 64, 64);
-
-        Button start = new Button(this);
-        start.setText("Iniciar overlay");
-        start.setOnClickListener(v -> {
-            if (Settings.canDrawOverlays(MainActivity.this)) startOverlay();
-            else startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName())));
-        });
-
-        Button stop = new Button(this);
-        stop.setText("Parar overlay");
-        stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
-
-        root.addView(start);
-        root.addView(stop);
-        setContentView(root);
-    }
-
-    private void startOverlay() {
-        Intent i = new Intent(this, OverlayService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
-        else startService(i);
-    }
-
-    private void openFontPicker() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "font/ttf", "font/otf", "application/x-font-ttf",
-                "application/x-font-otf", "application/octet-stream"
-        });
-        i.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(i, REQ_FONT);
-    }
-
-    private void openImagePicker() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("image/*");
-        i.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(i, REQ_IMAGE);
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-            if (requestCode == REQ_FONT && pendingProfile >= 0) {
-                Intent i = new Intent(this, OverlayService.class);
-                i.setAction("com.example.overlaytimer.ACTION_FONT_PICKED");
-                i.putExtra("profile", pendingProfile);
-                i.putExtra("uri", data.getData().toString());
-                startService(i);
-                pendingProfile = -1;
-            } else if (requestCode == REQ_IMAGE && pendingImageTarget >= 0) {
-                Intent i = new Intent(this, OverlayService.class);
-                i.setAction("com.example.overlaytimer.ACTION_IMAGE_PICKED");
-                i.putExtra("target", pendingImageTarget);
-                i.putExtra("uri", data.getData().toString());
-                startService(i);
-                pendingImageTarget = -1;
-            }
-        }
-        finish();
-    }
-}
-package com.example.overlaytimer;
-
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -180,6 +72,8 @@ public class OverlayService extends Service {
     private long lastClickAt = 0L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean dragging = false;
+
     private final Runnable longPressRunnable = new Runnable() {
         @Override
         public void run() {
@@ -188,7 +82,6 @@ public class OverlayService extends Service {
             }
         }
     };
-    private boolean dragging = false;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -588,22 +481,6 @@ public class OverlayService extends Service {
         }
     }
 
-    private void refreshMenu() {
-        if (activePopup != null && activePopup.isShowing()) {
-            View content = activePopup.getContentView();
-            if (content instanceof LinearLayout) {
-                LinearLayout ll = (LinearLayout) content;
-                styleMenuContainer(ll);
-                for (int i = 0; i < ll.getChildCount(); i++) {
-                    View ch = ll.getChildAt(i);
-                    if (ch instanceof TextView) {
-                        ((TextView) ch).setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
-                    }
-                }
-            }
-        }
-    }
-
     @SuppressWarnings("deprecation")
     private void showSettingsMenu(View anchor) {
         if (activePopup != null && activePopup.isShowing()) { activePopup.dismiss(); return; }
@@ -626,4 +503,246 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Reset Position", false, v -> {
             params.x = Math.max(0, (screenW - params.width) / 2);
             params.y = Math.max(dp(40), (int) (screenH * 0.15f));
-            clampPosition(); wm.u
+            clampPosition();
+            wm.updateViewLayout(container, params);
+            activePopup.dismiss();
+        });
+        addMenuItem(menu, "Stop All", false, v -> { activePopup.dismiss(); stopAll(); });
+        addMenuItem(menu, "Exit", false, v -> { activePopup.dismiss(); stopSelf(); });
+
+        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showMenuThemeMenu(View anchor) {
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(menu);
+        menu.setMinimumWidth(dp(200));
+
+        addMenuItem(menu, "System", menuThemeMode == 0, v -> { menuThemeMode = 0; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Black", menuThemeMode == 1, v -> { menuThemeMode = 1; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "White", menuThemeMode == 2, v -> { menuThemeMode = 2; activePopup.dismiss(); showSettingsMenu(anchor); });
+        addMenuItem(menu, "Custom RGB...", menuThemeMode == 3, v -> { activePopup.dismiss(); showMenuCustomColorPicker(anchor); });
+        addMenuItem(menu, "Import Image...", menuThemeMode == 4, v -> {
+            activePopup.dismiss();
+            Intent launch = new Intent(this, MainActivity.class);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            launch.putExtra("pickImageTarget", 0);
+            startActivity(launch);
+        });
+
+        activePopup = new PopupWindow(menu, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showMenuCustomColorPicker(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Menu custom color");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        box.addView(title);
+
+        final int[] rgb = {Color.red(menuCustomBg), Color.green(menuCustomBg), Color.blue(menuCustomBg)};
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    menuCustomBg = Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    menuThemeMode = 3;
+                    styleMenuContainer(box);
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+        }
+
+        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showBgColorPicker(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Background color");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        box.addView(title);
+
+        int[] palette = { Color.BLACK, Color.parseColor("#1C031C"), Color.parseColor("#2B1B4F"),
+                Color.parseColor("#102A43"), Color.parseColor("#3B0B0B"), Color.WHITE };
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        for (int c : palette) {
+            View swatch = new View(this);
+            swatch.setBackgroundColor(c);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            swatch.setLayoutParams(lp);
+            swatch.setOnClickListener(v -> {
+                hudBgColor = c;
+                hudBgBitmap = null;
+                applyHudBackground();
+                activePopup.dismiss();
+            });
+            row.addView(swatch);
+        }
+        box.addView(row);
+
+        final int[] rgb = {Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor)};
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    hudBgColor = Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    hudBgBitmap = null;
+                    applyHudBackground();
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+        }
+
+        SeekBar alpha = new SeekBar(this);
+        alpha.setMax(255);
+        alpha.setProgress(Color.alpha(hudBgColor));
+        alpha.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                hudBgColor = Color.argb(p, Color.red(hudBgColor), Color.green(hudBgColor), Color.blue(hudBgColor));
+                applyHudBackground();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(alpha);
+
+        addMenuItem(box, "Import Image...", false, v -> {
+            activePopup.dismiss();
+            Intent launch = new Intent(this, MainActivity.class);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            launch.putExtra("pickImageTarget", 1);
+            startActivity(launch);
+        });
+
+        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void showTimerThemeMenu(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Cor do timer");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        box.addView(title);
+
+        int[] palette = {
+                Color.WHITE, Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"),
+                Color.parseColor("#D91AFF"), Color.parseColor("#22FF22"), Color.parseColor("#E8202A")
+        };
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        for (int c : palette) {
+            View swatch = new View(this);
+            swatch.setBackgroundColor(c);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(28), dp(28));
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            swatch.setLayoutParams(lp);
+            swatch.setOnClickListener(v -> {
+                mainColor = c;
+                mainTimer.setTextColor(c);
+                activePopup.dismiss();
+            });
+            row.addView(swatch);
+        }
+        box.addView(row);
+
+        final int[] rgb = {Color.red(mainColor), Color.green(mainColor), Color.blue(mainColor)};
+        for (int i = 0; i < 3; i++) {
+            final int ch = i;
+            SeekBar sb = new SeekBar(this);
+            sb.setMax(255);
+            sb.setProgress(rgb[i]);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                    rgb[ch] = p;
+                    mainColor = Color.rgb(rgb[0], rgb[1], rgb[2]);
+                    mainTimer.setTextColor(mainColor);
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            box.addView(sb);
+        }
+
+        activePopup = new PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        activePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        activePopup.setElevation(0f);
+        activePopup.showAsDropDown(anchor, 0, 0);
+    }
+
+    private void addMenuItem(LinearLayout parent, String label, boolean selected, View.OnClickListener onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (selected) {
+            tv.setBackgroundColor(HIGHLIGHT_BLUE);
+            tv.setTextColor(Color.WHITE);
+        } else {
+            tv.setBackgroundColor(Color.TRANSPARENT);
+            tv.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        }
+        tv.setOnClickListener(onClick);
+        parent.addView(tv);
+    }
+
+    private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    private String formatPrecise(long ms) {
+        long seconds = (ms / 1000);
+        long millis = ms % 1000;
+        return String.format("%d.%02d", seconds, millis / 10);
+    }
+
+    @Override public void onDestroy() {
+        handler.removeCallbacks(longPressRunnable);
+        if (container != null) { container.removeCallbacks(ticker); if (wm != null) wm.removeView(container); }
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}
