@@ -889,7 +889,6 @@ public class OverlayService extends Service {
         menu.setOrientation(LinearLayout.VERTICAL);
         styleMenuContainer(menu);
         menu.setMinimumWidth(dp(190));
-        menu.setMaximumWidth(dp(190));
 
         addMenuItem(menu, singleMode ? "Mode: Single (0.00)" : "Mode: Multi (4 timers)", false, v -> {
             singleMode = !singleMode;
