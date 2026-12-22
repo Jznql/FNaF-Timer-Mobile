@@ -52,6 +52,7 @@ public class OverlayService extends Service {
     private static final String K_PROFILE = "active_profile";
     private static final String K_HUD_USE_IMAGE = "hud_use_image";
     private static final String K_MENU_SIZE = "menu_size";
+    private static final String K_WIN_SIZE = "win_size";
     private static final String K_MOVE_MODE = "move_mode";
 
     private static final String K_SHARP = "img_sharp";
@@ -68,7 +69,7 @@ public class OverlayService extends Service {
     private LinearLayout profileDefaultLayout;
     private LinearLayout profileCustomLayout;
 
-    private TextView profileTopLeft, profileTopRight, profileMidRight, profileMidLeft, mainTimer;
+    private TextView profileTopLeft, profileTopRight, profileMidLeft, profileMidRight, mainTimer;
     private TextView fnafMain, fnafSubLeft, fnafSubRight, fnafSubRed, fnafSubMag, fnafRta;
     private TextView defaultTimer;
     private TextView customT1, customT2, customT3, customT4;
@@ -81,6 +82,7 @@ public class OverlayService extends Service {
     private int activeProfile = 0;
     private boolean moveMode = false;
     private float menuSizeScale = 1.0f;
+    private float winSizeScale = 1.0f;
 
     private int menuThemeMode = 1;
     private int menuCustomBg = Color.BLACK;
@@ -166,7 +168,6 @@ public class OverlayService extends Service {
         int colorIndex = 0;
         boolean isFnafMain = false;
         boolean isDefaultMain = false;
-        boolean isCustomTimer = false;
 
         long currentMs() {
             if (!running) return accumulated;
@@ -232,7 +233,8 @@ public class OverlayService extends Service {
         menuThemeMode = p.getInt(K_MENU_MODE, 1);
         activeProfile = p.getInt(K_PROFILE, 0);
         hudUseImage = p.getBoolean(K_HUD_USE_IMAGE, false);
-        menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.5f, 35.0f);
+        menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.1f, 35.0f);
+        winSizeScale = clamp(p.getFloat(K_WIN_SIZE, 1.0f), 0.5f, 2.0f);
         moveMode = p.getBoolean(K_MOVE_MODE, false);
 
         imgSharp = p.getFloat(K_SHARP, 0.0f);
@@ -289,6 +291,7 @@ public class OverlayService extends Service {
         e.putInt(K_PROFILE, activeProfile);
         e.putBoolean(K_HUD_USE_IMAGE, hudUseImage);
         e.putFloat(K_MENU_SIZE, menuSizeScale);
+        e.putFloat(K_WIN_SIZE, winSizeScale);
         e.putBoolean(K_MOVE_MODE, moveMode);
         e.putFloat(K_SHARP, imgSharp);
         e.putFloat(K_GAMMA, imgGamma);
@@ -412,8 +415,8 @@ public class OverlayService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         screenW = getResources().getDisplayMetrics().widthPixels;
         screenH = getResources().getDisplayMetrics().heightPixels;
-        minW = dp(160);
-        minH = dp(90);
+        minW = dp(120);
+        minH = dp(70);
         loadPrefs();
         ensureHud();
     }
@@ -536,8 +539,8 @@ public class OverlayService extends Service {
         container.addView(profileDefaultLayout);
         container.addView(profileCustomLayout);
 
-        int initialW = dp(BASE_W_DP);
-        int initialH = dp(BASE_H_DP);
+        int initialW = Math.max(minW, Math.round(dp(BASE_W_DP) * winSizeScale));
+        int initialH = Math.max(minH, Math.round(dp(BASE_H_DP) * winSizeScale));
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -1047,16 +1050,32 @@ public class OverlayService extends Service {
         params.width = w;
         params.height = h;
         sizeScale = clamp(w / (float) dp(BASE_W_DP), 0.45f, 1.8f);
+        winSizeScale = clamp(sizeScale, 0.5f, 2.0f);
+        savePrefs();
         applyAutoSizeConfig();
         wm.updateViewLayout(container, params);
     }
 
     private void applySize(float newScale) {
-        sizeScale = clamp(newScale, 0.45f, 1.8f);
+        sizeScale = clamp(newScale, 0.5f, 1.8f);
+        winSizeScale = sizeScale;
         int newW = Math.max(minW, Math.min(screenW - params.x, Math.round(dp(BASE_W_DP) * sizeScale)));
         int newH = Math.max(minH, Math.min(screenH - params.y, Math.round(dp(BASE_H_DP) * sizeScale)));
         params.width = newW;
         params.height = newH;
+        savePrefs();
+        applyAutoSizeConfig();
+        wm.updateViewLayout(container, params);
+    }
+
+    private void applyWindowScaleFromSetting(float scale) {
+        winSizeScale = clamp(scale, 0.5f, 2.0f);
+        sizeScale = winSizeScale;
+        int newW = Math.max(minW, Math.min(screenW - params.x, Math.round(dp(BASE_W_DP) * winSizeScale)));
+        int newH = Math.max(minH, Math.min(screenH - params.y, Math.round(dp(BASE_H_DP) * winSizeScale)));
+        params.width = newW;
+        params.height = newH;
+        savePrefs();
         applyAutoSizeConfig();
         wm.updateViewLayout(container, params);
     }
@@ -1276,6 +1295,8 @@ public class OverlayService extends Service {
         if (!enable) {
             clampPosition();
             wm.updateViewLayout(container, params);
+        } else {
+            if (activePopup != null && activePopup.isShowing()) activePopup.dismiss();
         }
     }
 
@@ -1296,6 +1317,7 @@ public class OverlayService extends Service {
             activePopup.dismiss();
         });
         addMenuItem(menu, "Size menu", false, v -> { activePopup.dismiss(); showMenuSizeMenu(anchor); });
+        addMenuItem(menu, "Window size", false, v -> { activePopup.dismiss(); showWindowSizeMenu(anchor); });
         addMenuItem(menu, moveMode ? "Move Mode: ON" : "Move Mode: OFF", moveMode, v -> {
             setMoveMode(!moveMode);
             activePopup.dismiss();
@@ -1319,6 +1341,93 @@ public class OverlayService extends Service {
         });
 
         activePopup = new PopupWindow(menu, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        showPopup(activePopup, anchor);
+    }
+
+    private void showWindowSizeMenu(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Window size (0.5x - 2.0x)");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        box.addView(title);
+
+        int cur = (int) Math.round(winSizeScale * 100);
+        addSliderRow(box, "Scale %", 50, 200, cur, p -> {
+            winSizeScale = p / 100f;
+            applyWindowScaleFromSetting(winSizeScale);
+        });
+
+        addMenuItem(box, "Apply", false, v -> activePopup.dismiss());
+
+        activePopup = new PopupWindow(box, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        showPopup(activePopup, anchor);
+    }
+
+    private void showMenuSizeMenu(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("Menu size (0.1x - 35x)");
+        title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        box.addView(title);
+
+        int cur = Math.max(10, Math.min(3500, Math.round(menuSizeScale * 100)));
+        addSliderRow(box, "Scale %", 10, 3500, cur, p -> {
+            menuSizeScale = p / 100f;
+            savePrefs();
+        });
+
+        addMenuItem(box, "Custom...", false, v -> {
+            activePopup.dismiss();
+            showCustomMenuSizeInput(anchor);
+        });
+
+        activePopup = new PopupWindow(box, dp(240), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        showPopup(activePopup, anchor);
+    }
+
+    private void showCustomMenuSizeInput(View anchor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        styleMenuContainer(box);
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+        TextView lbl = new TextView(this);
+        lbl.setText("Menu size (0.1x a 35x):");
+        lbl.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        box.addView(lbl);
+
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(String.format("%.2f", menuSizeScale));
+        et.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
+        box.addView(et);
+
+        TextView btnApply = new TextView(this);
+        btnApply.setText("Apply");
+        btnApply.setPadding(dp(12), dp(8), dp(12), dp(8));
+        btnApply.setGravity(Gravity.CENTER);
+        btnApply.setBackgroundColor(HIGHLIGHT_BLUE);
+        btnApply.setTextColor(Color.WHITE);
+        btnApply.setOnClickListener(v -> {
+            try {
+                float val = Float.parseFloat(et.getText().toString().replace(",", "."));
+                menuSizeScale = clamp(val, 0.1f, 35.0f);
+                savePrefs();
+            } catch (Throwable ignored) {}
+            activePopup.dismiss();
+        });
+        box.addView(btnApply);
+
+        activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         showPopup(activePopup, anchor);
     }
 
@@ -1430,74 +1539,6 @@ public class OverlayService extends Service {
                 tCustom2.idleText = formatShort(customCountdownMs);
                 tCustom3.idleText = formatShort(customCountdownMs);
                 resetCustomAll();
-            } catch (Throwable ignored) {}
-            activePopup.dismiss();
-        });
-        box.addView(btnApply);
-
-        activePopup = new PopupWindow(box, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        showPopup(activePopup, anchor);
-    }
-
-    private void showMenuSizeMenu(View anchor) {
-        LinearLayout menu = new LinearLayout(this);
-        menu.setOrientation(LinearLayout.VERTICAL);
-        styleMenuContainer(menu);
-        menu.setMinimumWidth(dp(220));
-
-        addMenuItem(menu, "Default (1x)", Math.abs(menuSizeScale - 1.0f) < 0.05f, v -> {
-            menuSizeScale = 1.0f;
-            savePrefs();
-            activePopup.dismiss();
-        });
-        addMenuItem(menu, "Small (0.8x)", Math.abs(menuSizeScale - 0.8f) < 0.05f, v -> {
-            menuSizeScale = 0.8f;
-            savePrefs();
-            activePopup.dismiss();
-        });
-        addMenuItem(menu, "Large (2x)", Math.abs(menuSizeScale - 2.0f) < 0.05f, v -> {
-            menuSizeScale = 2.0f;
-            savePrefs();
-            activePopup.dismiss();
-        });
-        addMenuItem(menu, "Custom...", false, v -> {
-            activePopup.dismiss();
-            showCustomMenuSizeInput(anchor);
-        });
-
-        activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        showPopup(activePopup, anchor);
-    }
-
-    private void showCustomMenuSizeInput(View anchor) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        styleMenuContainer(box);
-        box.setPadding(dp(12), dp(12), dp(12), dp(12));
-
-        TextView lbl = new TextView(this);
-        lbl.setText("Menu size (0.5x a 35x):");
-        lbl.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        box.addView(lbl);
-
-        EditText et = new EditText(this);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setText(String.format("%.2f", menuSizeScale));
-        et.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
-        box.addView(et);
-
-        TextView btnApply = new TextView(this);
-        btnApply.setText("Apply");
-        btnApply.setPadding(dp(12), dp(8), dp(12), dp(8));
-        btnApply.setGravity(Gravity.CENTER);
-        btnApply.setBackgroundColor(HIGHLIGHT_BLUE);
-        btnApply.setTextColor(Color.WHITE);
-        btnApply.setOnClickListener(v -> {
-            try {
-                float val = Float.parseFloat(et.getText().toString().replace(",", "."));
-                menuSizeScale = clamp(val, 0.5f, 35.0f);
-                savePrefs();
             } catch (Throwable ignored) {}
             activePopup.dismiss();
         });
