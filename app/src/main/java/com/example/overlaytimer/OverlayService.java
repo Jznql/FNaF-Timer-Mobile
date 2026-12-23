@@ -70,9 +70,10 @@ public class OverlayService extends Service {
     private LinearLayout profileCustomLayout;
 
     private TextView profileTopLeft, profileTopRight, profileMidLeft, profileMidRight, mainTimer;
-    private TextView fnafMain, fnafSubLeft, fnafSubRight, fnafSubRed, fnafSubMag, fnafRta;
+    private TextView fnafMain, fnafSubLeft, fnafSubRight, fnafSubRed, fnafRta;
     private TextView defaultTimer;
     private TextView customT1, customT2, customT3, customT4;
+    private TextView dragHandle;
 
     private Button btnSettings, btnStartAll, btnStopAll, btnResetAll;
     private Button fnafBtnSettings, fnafBtnStart, fnafBtnStop, fnafBtnReset;
@@ -114,13 +115,13 @@ public class OverlayService extends Service {
             Color.parseColor("#1A5CFF"),
             Color.parseColor("#9B7BFF"),
             Color.parseColor("#E8202A"),
-            Color.parseColor("#FF4FF0")
+            Color.WHITE
     };
     private final int[] profilePauseColors = {
             Color.parseColor("#1A5CFF"),
             Color.parseColor("#9B7BFF"),
             Color.parseColor("#E8202A"),
-            Color.parseColor("#FF4FF0")
+            Color.WHITE
     };
     private final long[] profileDefaultFromMs = {5000L, 5000L, 5000L, 5000L};
     private final boolean[] profileIsCountdown = {true, true, true, false};
@@ -134,7 +135,6 @@ public class OverlayService extends Service {
     private String singleFontUri = null;
 
     private int customCountdownMs = 5000;
-    private int customStopwatchStartMs = 0;
 
     private boolean pinching = false;
     private float pinchStartDist = 0f, pinchStartScale = 1.0f;
@@ -142,7 +142,7 @@ public class OverlayService extends Service {
     private int edgeMode = 0;
     private float edgeStartRawX = 0f, edgeStartRawY = 0f;
     private int edgeStartW = 0, edgeStartH = 0, edgeStartX = 0, edgeStartY = 0;
-    private static final int EDGE_PX = 48;
+    private static final int EDGE_PX = 64;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean dragging = false;
@@ -185,7 +185,7 @@ public class OverlayService extends Service {
     }
 
     private TimerState tLeft, tTopRight, tMidLeft, tMidRight, tMain;
-    private TimerState tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed, tFnafSubMag;
+    private TimerState tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed;
     private TimerState tDefault;
     private TimerState tCustom1, tCustom2, tCustom3, tCustom4;
 
@@ -204,7 +204,6 @@ public class OverlayService extends Service {
                 updateTimerView(tFnafSubLeft);
                 updateTimerView(tFnafSubRight);
                 updateTimerView(tFnafSubRed);
-                updateTimerView(tFnafSubMag);
                 if (fnafRta != null) {
                     int sec = (int) ((SystemClock.elapsedRealtime() / 1000) % 60);
                     int min = (int) ((SystemClock.elapsedRealtime() / 60000) % 60);
@@ -233,7 +232,7 @@ public class OverlayService extends Service {
         menuThemeMode = p.getInt(K_MENU_MODE, 1);
         activeProfile = p.getInt(K_PROFILE, 0);
         hudUseImage = p.getBoolean(K_HUD_USE_IMAGE, false);
-        menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.1f, 35.0f);
+        menuSizeScale = clamp(p.getFloat(K_MENU_SIZE, 1.0f), 0.25f, 35.0f);
         winSizeScale = clamp(p.getFloat(K_WIN_SIZE, 1.0f), 0.5f, 2.0f);
         moveMode = p.getBoolean(K_MOVE_MODE, false);
 
@@ -251,10 +250,9 @@ public class OverlayService extends Service {
         if (singleFont == null) singleFont = Typeface.DEFAULT_BOLD;
 
         customCountdownMs = p.getInt("custom_countdown_ms", 5000);
-        customStopwatchStartMs = p.getInt("custom_stopwatch_ms", 0);
 
-        int[] defRun = {Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"), Color.parseColor("#E8202A"), Color.parseColor("#FF4FF0")};
-        int[] defPause = {Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"), Color.parseColor("#E8202A"), Color.parseColor("#FF4FF0")};
+        int[] defRun = {Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"), Color.parseColor("#E8202A"), Color.WHITE};
+        int[] defPause = {Color.parseColor("#1A5CFF"), Color.parseColor("#9B7BFF"), Color.parseColor("#E8202A"), Color.WHITE};
         for (int i = 0; i < 4; i++) {
             profileRunColors[i] = p.getInt("profile_run_color_" + i, defRun[i]);
             profilePauseColors[i] = p.getInt("profile_pause_color_" + i, defPause[i]);
@@ -303,9 +301,7 @@ public class OverlayService extends Service {
         e.putInt("default_run_color", defaultRunColor);
         e.putInt("default_pause_color", defaultPauseColor);
         e.putString("single_font_uri", singleFontUri);
-
         e.putInt("custom_countdown_ms", customCountdownMs);
-        e.putInt("custom_stopwatch_ms", customStopwatchStartMs);
 
         for (int i = 0; i < 4; i++) {
             e.putInt("profile_run_color_" + i, profileRunColors[i]);
@@ -357,7 +353,6 @@ public class OverlayService extends Service {
                             profileMidLeft.setTypeface(tf);
                             profileMidRight.setTypeface(tf);
                             fnafSubRed.setTypeface(tf);
-                            fnafSubMag.setTypeface(tf);
                         } else if (profile == 4) {
                             profileFonts[3] = tf;
                             profileFontUri[3] = uriStr;
@@ -527,7 +522,37 @@ public class OverlayService extends Service {
         container.setClipChildren(true);
         container.setClipToPadding(true);
         container.setPadding(dp(4), dp(3), dp(4), dp(3));
-        container.setWeightSum(1f);
+
+        dragHandle = new TextView(this);
+        dragHandle.setText("✥");
+        dragHandle.setTextColor(Color.parseColor("#E6E6E6"));
+        dragHandle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        dragHandle.setGravity(Gravity.CENTER);
+        dragHandle.setPadding(dp(6), dp(2), dp(6), dp(2));
+        dragHandle.setBackgroundColor(Color.parseColor("#33000000"));
+        dragHandle.setVisibility(moveMode ? View.VISIBLE : View.GONE);
+        dragHandle.setOnTouchListener(new View.OnTouchListener() {
+            private int ix, iy;
+            private float tx, ty;
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        ix = params.x; iy = params.y;
+                        tx = e.getRawX(); ty = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        params.x = ix + (int) (e.getRawX() - tx);
+                        params.y = iy + (int) (e.getRawY() - ty);
+                        clampPosition();
+                        wm.updateViewLayout(container, params);
+                        return true;
+                }
+                return false;
+            }
+        });
+        container.addView(dragHandle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         buildMultiLayout();
         buildFnafLayout();
@@ -732,7 +757,7 @@ public class OverlayService extends Service {
         tFnafMain = makeState(fnafMain, false, 0L, "0:03.4", 3);
         tFnafMain.isFnafMain = true;
         profileFnafLayout.addView(fnafMain, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.34f));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.38f));
 
         LinearLayout subRow = new LinearLayout(this);
         subRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -752,14 +777,11 @@ public class OverlayService extends Service {
         subRow2.setOrientation(LinearLayout.HORIZONTAL);
 
         fnafSubRed = makeTimerView("0:00.0", Color.parseColor("#E8202A"), 2);
-        fnafSubMag = makeTimerView("0:00.0", Color.parseColor("#FF4FF0"), 3);
         tFnafSubRed = makeState(fnafSubRed, false, 0L, "0:00.0", 2);
-        tFnafSubMag = makeState(fnafSubMag, false, 0L, "0:00.0", 3);
 
         subRow2.addView(fnafSubRed, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        subRow2.addView(fnafSubMag, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         profileFnafLayout.addView(subRow2, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.20f));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.18f));
 
         fnafRta = new TextView(this);
         fnafRta.setText("0:19 | 0:53");
@@ -767,7 +789,7 @@ public class OverlayService extends Service {
         fnafRta.setGravity(Gravity.CENTER);
         fnafRta.setTypeface(Typeface.DEFAULT_BOLD);
         profileFnafLayout.addView(fnafRta, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.14f));
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.12f));
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -905,21 +927,21 @@ public class OverlayService extends Service {
 
     private void startFnafAll() {
         long now = SystemClock.elapsedRealtime();
-        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed, tFnafSubMag}) {
+        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed}) {
             if (!s.running) { s.startedAt = now; s.running = true; }
         }
         updateAllColorsByState();
     }
 
     private void stopFnafAll() {
-        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed, tFnafSubMag}) {
+        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed}) {
             if (s.running) { s.accumulated = s.currentMsInternal(); s.running = false; }
         }
         updateAllColorsByState();
     }
 
     private void resetFnafAll() {
-        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed, tFnafSubMag}) {
+        for (TimerState s : new TimerState[]{tFnafMain, tFnafSubLeft, tFnafSubRight, tFnafSubRed}) {
             s.running = false; s.accumulated = 0L;
             s.startedAt = SystemClock.elapsedRealtime();
             s.view.setText(s.idleText);
@@ -978,7 +1000,6 @@ public class OverlayService extends Service {
             fnafSubLeft.setTypeface(profileFonts[0]);
             fnafSubRight.setTypeface(profileFonts[1]);
             fnafSubRed.setTypeface(profileFonts[2]);
-            fnafSubMag.setTypeface(profileFonts[3]);
             defaultTimer.setTypeface(singleFont);
             customT1.setTypeface(profileFonts[0]);
             customT2.setTypeface(profileFonts[1]);
@@ -1013,7 +1034,6 @@ public class OverlayService extends Service {
         updateTimerColorState(tFnafSubLeft);
         updateTimerColorState(tFnafSubRight);
         updateTimerColorState(tFnafSubRed);
-        updateTimerColorState(tFnafSubMag);
         updateTimerColorState(tDefault);
         updateTimerColorState(tCustom1);
         updateTimerColorState(tCustom2);
@@ -1027,12 +1047,14 @@ public class OverlayService extends Service {
         profileFnafLayout.setVisibility(activeProfile == 1 ? View.VISIBLE : View.GONE);
         profileDefaultLayout.setVisibility(activeProfile == 2 ? View.VISIBLE : View.GONE);
         profileCustomLayout.setVisibility(activeProfile == 3 ? View.VISIBLE : View.GONE);
+        if (dragHandle != null) dragHandle.setVisibility(moveMode ? View.VISIBLE : View.GONE);
         applyAutoSizeConfig();
     }
 
     private int detectEdge(View v, MotionEvent e) {
         float x = e.getX(), y = e.getY();
         int w = v.getWidth(), h = v.getHeight();
+        if (w <= 0 || h <= 0) return 0;
         if (x >= w - EDGE_PX && x > EDGE_PX) return 2;
         if (y >= h - EDGE_PX && y > EDGE_PX) return 4;
         return 0;
@@ -1096,7 +1118,6 @@ public class OverlayService extends Service {
         configureAutoSize(fnafSubLeft);
         configureAutoSize(fnafSubRight);
         configureAutoSize(fnafSubRed);
-        configureAutoSize(fnafSubMag);
         configureAutoSize(defaultTimer);
         configureAutoSize(customT1);
         configureAutoSize(customT2);
@@ -1292,6 +1313,7 @@ public class OverlayService extends Service {
     private void setMoveMode(boolean enable) {
         moveMode = enable;
         savePrefs();
+        if (dragHandle != null) dragHandle.setVisibility(moveMode ? View.VISIBLE : View.GONE);
         if (!enable) {
             clampPosition();
             wm.updateViewLayout(container, params);
@@ -1374,12 +1396,12 @@ public class OverlayService extends Service {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         TextView title = new TextView(this);
-        title.setText("Menu size (0.1x - 35x)");
+        title.setText("Menu size (0.25x - 3x)");
         title.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         box.addView(title);
 
-        int cur = Math.max(10, Math.min(3500, Math.round(menuSizeScale * 100)));
-        addSliderRow(box, "Scale %", 10, 3500, cur, p -> {
+        int cur = Math.max(25, Math.min(300, Math.round(menuSizeScale * 100)));
+        addSliderRow(box, "Scale %", 25, 300, cur, p -> {
             menuSizeScale = p / 100f;
             savePrefs();
         });
@@ -1400,7 +1422,7 @@ public class OverlayService extends Service {
         box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
         TextView lbl = new TextView(this);
-        lbl.setText("Menu size (0.1x a 35x):");
+        lbl.setText("Menu size (0.25x a 3x):");
         lbl.setTextColor(isMenuDark() ? Color.WHITE : Color.BLACK);
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         box.addView(lbl);
@@ -1420,7 +1442,7 @@ public class OverlayService extends Service {
         btnApply.setOnClickListener(v -> {
             try {
                 float val = Float.parseFloat(et.getText().toString().replace(",", "."));
-                menuSizeScale = clamp(val, 0.1f, 35.0f);
+                menuSizeScale = clamp(val, 0.25f, 3.0f);
                 savePrefs();
             } catch (Throwable ignored) {}
             activePopup.dismiss();
@@ -1565,7 +1587,7 @@ public class OverlayService extends Service {
         addMenuItem(menu, "Default Timer...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 0); });
         addMenuItem(menu, "Profile 1 (Azul)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 1); });
         addMenuItem(menu, "Profile 2 (Roxo)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 2); });
-        addMenuItem(menu, "Profile 3 (Vermelho/Magenta)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 3); });
+        addMenuItem(menu, "Profile 3 (Vermelho)...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 3); });
         addMenuItem(menu, "Profile Main...", false, v -> { activePopup.dismiss(); launchPick("pickFontProfile", 4); });
 
         activePopup = new PopupWindow(menu, dp(230), ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -1779,7 +1801,7 @@ public class OverlayService extends Service {
 
         String[] profiles;
         if (activeProfile == 0) {
-            profiles = new String[]{"Timer 1 (Blue)", "Timer 2 (Purple)", "Timer 3 (Red)", "Timer 4 (Magenta)", "Main Timer"};
+            profiles = new String[]{"Timer 1 (Blue)", "Timer 2 (Purple)", "Timer 3 (Red)", "Timer 4 (White)", "Main Timer"};
         } else if (activeProfile == 1) {
             profiles = new String[]{"FNAF 1 Main"};
         } else if (activeProfile == 2) {
